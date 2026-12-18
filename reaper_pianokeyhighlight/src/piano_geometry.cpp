@@ -49,16 +49,33 @@ int ColorManhattanDist(COLORREF a, COLORREF b)
            std::abs(static_cast<int>(GetBValue(a)) - static_cast<int>(GetBValue(b)));
 }
 
-BOOL GetVertScrollInfo(HWND hwnd, SCROLLINFO& si)
+BOOL TryVertScrollInfo(HWND hwnd, SCROLLINFO& si)
 {
+    if (!hwnd || !IsWindow(hwnd)) return FALSE;
     si = {};
     si.cbSize = sizeof(si);
     si.fMask = SIF_ALL;
     if (g_api.CoolSB_GetScrollInfo && g_api.CoolSB_GetScrollInfo(hwnd, SB_VERT, &si))
     {
-        return TRUE;
+        if (si.nMax > si.nMin) return TRUE;
     }
-    return ::GetScrollInfo(hwnd, SB_VERT, &si);
+    si = {};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_ALL;
+    if (::GetScrollInfo(hwnd, SB_VERT, &si))
+    {
+        if (si.nMax > si.nMin) return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL GetVertScrollInfo(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd, SCROLLINFO& si)
+{
+    if (TryVertScrollInfo(midiviewHwnd, si)) return TRUE;
+    if (TryVertScrollInfo(pianoHwnd, si)) return TRUE;
+    if (TryVertScrollInfo(editorHwnd, si)) return TRUE;
+    si = {};
+    return FALSE;
 }
 
 bool ParseTakeVerticalChunk(void* take, int& outTopPitch, double& outPixelsPerPitch, int& outVellaneTotalPx, std::string& outRawLine)
@@ -350,10 +367,10 @@ void PianoGeometry::Refresh(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd, 
         }
     }
 
-    RefreshScrollFast(midiviewHwnd, pianoHwnd);
+    RefreshScrollFast(editorHwnd, midiviewHwnd, pianoHwnd);
 }
 
-void PianoGeometry::RefreshScrollFast(HWND midiviewHwnd, HWND pianoHwnd)
+void PianoGeometry::RefreshScrollFast(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd)
 {
     if (!supported || !pianoHwnd || !IsWindow(pianoHwnd))
     {
@@ -396,62 +413,69 @@ void PianoGeometry::RefreshScrollFast(HWND midiviewHwnd, HWND pianoHwnd)
     }
 
     SCROLLINFO si{};
-    scrollInfoOk = (midiviewHwnd && IsWindow(midiviewHwnd) && GetVertScrollInfo(midiviewHwnd, si) != FALSE);
+    scrollInfoOk = (GetVertScrollInfo(editorHwnd, midiviewHwnd, pianoHwnd, si) != FALSE);
     const UINT prevPage = lastScrollInfo.nPage;
+    const int prevMax = lastScrollInfo.nMax;
     lastScrollInfo = si;
-    scrollIsPixelSpace = false;
+    scrollUnitsPerRow = 100.0;
 
-    const int rangeSpanInclusive = si.nMax - si.nMin + 1;
-    const int rangeSpanExclusive = si.nMax - si.nMin;
-
-    if (scrollInfoOk && rangeSpanInclusive > 0 && rangeSpanInclusive <= 255 && si.nPage != prevPage)
+    // If vertical zoom or viewport page changed, immediately refresh CFGEDITVIEW once to pick up new pxPerPitch.
+    if (scrollInfoOk && (si.nPage != prevPage || si.nMax != prevMax || !cfgEditViewOk))
     {
-        // Row-space scrollbar zoom changed: mark CFGEDITVIEW for one-shot refresh on next housekeeping tick
-        cfgEditViewOk = false;
+        void* take = (editorHwnd && g_api.MIDIEditor_GetTake) ? g_api.MIDIEditor_GetTake(editorHwnd) : nullptr;
+        if (take)
+        {
+            int topP = 127;
+            double pxP = 16.0;
+            int velSum = 0;
+            std::string raw;
+            if (ParseTakeVerticalChunk(take, topP, pxP, velSum, raw))
+            {
+                cfgEditViewOk = true;
+                cfgTopPitch = topP;
+                cfgPixelsPerPitch = pxP;
+                vellaneTotalPx = velSum;
+                lastCfgLine = std::move(raw);
+                lastTake = take;
+            }
+        }
     }
 
-    if (scrollInfoOk && rangeSpanInclusive >= 256)
-    {
-        // Pixel-space vertical scrollbar (standard in REAPER midiview):
-        // Total scrollable height = 128 * rowHeightPx; nPage = visible piano roll height (excludes ruler & CC lanes).
-        scrollIsPixelSpace = true;
+    const int rangeSpan = si.nMax - si.nMin;
 
-        double hInc = static_cast<double>(rangeSpanInclusive) / 128.0;
-        double hExc = static_cast<double>(rangeSpanExclusive) / 128.0;
-        if (rangeSpanInclusive % 128 == 0)
+    if (scrollInfoOk && rangeSpan > 0)
+    {
+        // REAPER's midiview SB_VERT uses fixed-point hundredths of a note row:
+        // nMin=0, nMax=12800 (128 * 100), nPos = topRowOffset * 100, nPage = visibleRows * 100.
+        // Detect unitsPerRow cleanly (100.0 for 0..12800, 1.0 for 0..128).
+        if (rangeSpan >= 10000 && rangeSpan <= 13500)
         {
-            rowHeightPx = hInc;
+            scrollUnitsPerRow = static_cast<double>(rangeSpan) / 128.0; // exact 100.0 for 0..12800
         }
-        else if (rangeSpanExclusive % 128 == 0)
+        else if (rangeSpan >= 100 && rangeSpan <= 255)
         {
-            rowHeightPx = hExc;
+            scrollUnitsPerRow = static_cast<double>(rangeSpan) / 128.0; // ~1.0 for 0..128
         }
         else
         {
-            const double fracInc = std::abs(hInc - std::round(hInc));
-            const double fracExc = std::abs(hExc - std::round(hExc));
-            rowHeightPx = (fracInc <= fracExc) ? hInc : hExc;
+            scrollUnitsPerRow = static_cast<double>(rangeSpan) / 128.0;
         }
 
-        scrollOffsetPx = static_cast<double>(si.nPos - si.nMin);
-        if (si.nPage > 0)
-        {
-            pianoBottomPx = std::min(clientHeight, rulerTopPx + static_cast<int>(si.nPage));
-        }
-        else
-        {
-            pianoBottomPx = std::max(rulerTopPx, clientHeight - vellaneTotalPx);
-        }
-    }
-    else if (scrollInfoOk && rangeSpanInclusive > 0 && rangeSpanInclusive <= 255)
-    {
-        // Row-space scrollbar (e.g. 0..127)
         const double dpiScale = static_cast<double>(dpi) / 96.0;
-        rowHeightPx = cfgEditViewOk ? cfgPixelsPerPitch : (16.0 * dpiScale);
-        scrollOffsetPx = static_cast<double>(si.nPos - si.nMin) * rowHeightPx;
+        rowHeightPx = cfgEditViewOk ? cfgPixelsPerPitch : (12.0 * dpiScale);
+
+        const double topRowOffset = static_cast<double>(si.nPos - si.nMin) / scrollUnitsPerRow;
+        scrollOffsetPx = topRowOffset * rowHeightPx;
+
         if (si.nPage > 0)
         {
-            pianoBottomPx = std::min(clientHeight, rulerTopPx + static_cast<int>(std::round(static_cast<double>(si.nPage) * rowHeightPx)));
+            const double visibleRows = static_cast<double>(si.nPage) / scrollUnitsPerRow;
+            const int visiblePianoH = static_cast<int>(std::ceil(visibleRows * rowHeightPx));
+            // Allow up to 1 partial row if REAPER floors nPage, but never bleed into CC lanes
+            const int maxBeforeCC = (vellaneTotalPx > 0)
+                ? std::max(rulerTopPx, clientHeight - vellaneTotalPx)
+                : clientHeight;
+            pianoBottomPx = std::min({ clientHeight, maxBeforeCC, rulerTopPx + visiblePianoH + static_cast<int>(std::ceil(rowHeightPx)) });
         }
         else
         {
@@ -487,9 +511,14 @@ void PianoGeometry::ScanVisualMetricsFromDC(HDC hdc)
     if (detectedRuler > 0 && detectedRuler < clientHeight - 20)
     {
         rulerTopPx = detectedRuler;
-        if (scrollInfoOk && scrollIsPixelSpace && lastScrollInfo.nPage > 0)
+        if (scrollInfoOk && lastScrollInfo.nPage > 0 && scrollUnitsPerRow > 0.0)
         {
-            pianoBottomPx = std::min(clientHeight, rulerTopPx + static_cast<int>(lastScrollInfo.nPage));
+            const double visibleRows = static_cast<double>(lastScrollInfo.nPage) / scrollUnitsPerRow;
+            const int visiblePianoH = static_cast<int>(std::ceil(visibleRows * rowHeightPx));
+            const int maxBeforeCC = (vellaneTotalPx > 0)
+                ? std::max(rulerTopPx, clientHeight - vellaneTotalPx)
+                : clientHeight;
+            pianoBottomPx = std::min({ clientHeight, maxBeforeCC, rulerTopPx + visiblePianoH + static_cast<int>(std::ceil(rowHeightPx)) });
         }
     }
 
@@ -552,20 +581,45 @@ KeyVisualRects PianoGeometry::GetKeyRects(int pitch, bool usePianoShape) const n
         return out;
     }
 
-    // White key: exact non-overlapping partition into left notch + right key body.
-    // Right body extends vertically to the midpoint of any adjacent black key row.
-    const bool aboveIsBlack = (pitch < 127) && IsBlackKey(pitch + 1);
-    const bool belowIsBlack = (pitch > 0) && IsBlackKey(pitch - 1);
+    // White key: exact non-overlapping partition matching REAPER's piano keyboard layout.
+    // REAPER divides C..E (5 semitone rows) into 3 equal white keys (5/3 * h each)
+    // and F..B (7 semitone rows) into 4 equal white keys (7/4 * h each) on the right side,
+    // while the left notch occupies strictly the key's own semitone row between black keys.
+    const int octaveBase = (pitch / 12) * 12;
+    const int semi = pitch % 12;
 
-    const double rightTopF = aboveIsBlack ? (topF - rowHeightPx * 0.5) : topF;
-    const double rightBotF = belowIsBlack ? (botF + rowHeightPx * 0.5) : botF;
+    double rightTopF = topF;
+    double rightBotF = botF;
+
+    if (semi <= 4)
+    {
+        // C (0), D (2), E (4) -> 3 equal keys spanning 5 semitones from bottom of C
+        const double cBotF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - octaveBase) * rowHeightPx - scrollOffsetPx;
+        const double whiteH = (5.0 / 3.0) * rowHeightPx;
+        const int whiteIdx = semi / 2; // 0=C, 1=D, 2=E
+        rightBotF = cBotF - static_cast<double>(whiteIdx) * whiteH;
+        rightTopF = cBotF - static_cast<double>(whiteIdx + 1) * whiteH;
+    }
+    else
+    {
+        // F (5), G (7), A (9), B (11) -> 4 equal keys spanning 7 semitones from bottom of F
+        const double fBotF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - (octaveBase + 5)) * rowHeightPx - scrollOffsetPx;
+        const double whiteH = (7.0 / 4.0) * rowHeightPx;
+        const int whiteIdx = (semi - 5) / 2; // 0=F, 1=G, 2=A, 3=B
+        rightBotF = fBotF - static_cast<double>(whiteIdx) * whiteH;
+        rightTopF = fBotF - static_cast<double>(whiteIdx + 1) * whiteH;
+    }
+
+    // Never extend above pitch 127 (G9 top of keyboard)
+    const double topOfPitch127 = static_cast<double>(rulerTopPx) - scrollOffsetPx;
+    if (rightTopF < topOfPitch127) rightTopF = topOfPitch127;
 
     const int rightTop = static_cast<int>(std::floor(rightTopF + 0.5));
     const int rightBot = static_cast<int>(std::floor(rightBotF + 0.5));
 
     // Left segment (between black keys)
     clipRect(0, rowTop, blackKeyRightX, rowBot);
-    // Right segment (full white key body)
+    // Right segment (full equal-height white key body)
     clipRect(blackKeyRightX, rightTop, clientWidth, rightBot);
 
     return out;

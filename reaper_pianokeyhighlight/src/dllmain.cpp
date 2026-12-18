@@ -27,8 +27,39 @@ constexpr UINT_PTR SUBCLASS_ID_PIANO = 0x52504B50;    // "RPKP"
 constexpr UINT_PTR SUBCLASS_ID_MIDIVIEW = 0x52504B56; // "RPKV"
 constexpr UINT_PTR SUBCLASS_ID_EDITOR = 0x52504B45;   // "RPKE"
 
-constexpr int CTRL_ID_MIDIVIEW = 1000;
+constexpr int CTRL_ID_MIDIVIEW = 1001;
 constexpr int CTRL_ID_PIANOVIEW = 1003;
+
+HWND FindMidiViewHwnd(HWND editorHwnd)
+{
+    if (!editorHwnd || !IsWindow(editorHwnd)) return nullptr;
+
+    HWND h = GetDlgItem(editorHwnd, CTRL_ID_MIDIVIEW);
+    if (h && IsWindow(h))
+    {
+        wchar_t title[64]{};
+        GetWindowTextW(h, title, 64);
+        if (_wcsicmp(title, L"midiview") == 0)
+        {
+            return h;
+        }
+    }
+
+    HWND found = nullptr;
+    EnumChildWindows(editorHwnd, [](HWND child, LPARAM lp) -> BOOL
+    {
+        wchar_t title[64]{};
+        GetWindowTextW(child, title, 64);
+        if (_wcsicmp(title, L"midiview") == 0)
+        {
+            *reinterpret_cast<HWND*>(lp) = child;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&found));
+
+    return found ? found : h;
+}
 
 struct EditorContext
 {
@@ -342,7 +373,7 @@ void EnsureEditorSubclassed(HWND editorHwnd)
         }
     }
 
-    HWND midiview = GetDlgItem(editorHwnd, CTRL_ID_MIDIVIEW);
+    HWND midiview = FindMidiViewHwnd(editorHwnd);
     if (midiview != ctx.midiviewHwnd)
     {
         if (ctx.midiviewSubclassed && ctx.midiviewHwnd && IsWindow(ctx.midiviewHwnd))
@@ -414,13 +445,13 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
         if (ctx)
         {
             const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            if (uMsg == WM_MOUSEWHEEL && ctrlDown)
+            if ((uMsg == WM_MOUSEWHEEL && ctrlDown) || !ctx->geom.scrollInfoOk)
             {
                 ctx->geom.Refresh(ctx->editorHwnd, ctx->midiviewHwnd, hwnd, true);
             }
             else
             {
-                ctx->geom.RefreshScrollFast(ctx->midiviewHwnd, hwnd);
+                ctx->geom.RefreshScrollFast(ctx->editorHwnd, ctx->midiviewHwnd, hwnd);
             }
         }
         return res;
@@ -437,7 +468,7 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
 
         if (ctx && g_settings.enabled && rgnType != NULLREGION)
         {
-            ctx->geom.RefreshScrollFast(ctx->midiviewHwnd, hwnd);
+            ctx->geom.RefreshScrollFast(ctx->editorHwnd, ctx->midiviewHwnd, hwnd);
 
             HDC hdc = GetDC(hwnd);
             if (hdc)
@@ -499,7 +530,7 @@ LRESULT CALLBACK MidiViewSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
         if (ctx)
         {
             ctx->geom.MarkFullDirty();
-            ctx->geom.RefreshScrollFast(hwnd, ctx->pianoHwnd);
+            ctx->geom.RefreshScrollFast(ctx->editorHwnd, hwnd, ctx->pianoHwnd);
         }
         return res;
     }
@@ -511,13 +542,13 @@ LRESULT CALLBACK MidiViewSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
         if (ctx)
         {
             const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            if (uMsg == WM_MOUSEWHEEL && ctrlDown)
+            if ((uMsg == WM_MOUSEWHEEL && ctrlDown) || !ctx->geom.scrollInfoOk)
             {
                 ctx->geom.Refresh(ctx->editorHwnd, hwnd, ctx->pianoHwnd, true);
             }
             else
             {
-                ctx->geom.RefreshScrollFast(hwnd, ctx->pianoHwnd);
+                ctx->geom.RefreshScrollFast(ctx->editorHwnd, hwnd, ctx->pianoHwnd);
             }
         }
         return res;
@@ -776,7 +807,7 @@ void DumpDiagnosticsToConsole()
             "  [Editor #%d] hwnd=%p midiview=%p piano=%p visible=%d\n"
             "    valid=%d supported=%d namedNotes=%d dpi=%d client=%dx%d\n"
             "    rulerTop=%d pianoBottom=%d blackKeyRightX=%d rowHeight=%.3f scrollY=%.2f\n"
-            "    SB_VERT: ok=%d pixelSpace=%d nMin=%d nMax=%d nPage=%u nPos=%d\n"
+            "    SB_VERT: ok=%d unitsPerRow=%.2f nMin=%d nMax=%d nPage=%u nPos=%d\n"
             "    CFGEDITVIEW: ok=%d topPitch=%d pxPerPitch=%.2f vellaneSum=%d raw='%s'\n"
             "    paints=%llu transitionRepaints=%llu activeMask(play=%016llX:%016llX sel=%016llX:%016llX scrub=%016llX:%016llX)\n",
             idx++,
@@ -785,7 +816,7 @@ void DumpDiagnosticsToConsole()
             g.valid ? 1 : 0, g.supported ? 1 : 0, g.isNamedNotes ? 1 : 0,
             g.dpi, g.clientWidth, g.clientHeight,
             g.rulerTopPx, g.pianoBottomPx, g.blackKeyRightX, g.rowHeightPx, g.scrollOffsetPx,
-            g.scrollInfoOk ? 1 : 0, g.scrollIsPixelSpace ? 1 : 0,
+            g.scrollInfoOk ? 1 : 0, g.scrollUnitsPerRow,
             g.lastScrollInfo.nMin, g.lastScrollInfo.nMax, g.lastScrollInfo.nPage, g.lastScrollInfo.nPos,
             g.cfgEditViewOk ? 1 : 0, g.cfgTopPitch, g.cfgPixelsPerPitch, g.vellaneTotalPx,
             g.lastCfgLine.c_str(),

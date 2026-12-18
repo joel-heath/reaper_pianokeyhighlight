@@ -38,7 +38,7 @@ struct PianoGeometry
 
     // Raw diagnostic telemetry (for Console diagnostics dump)
     bool scrollInfoOk = false;
-    bool scrollIsPixelSpace = false;
+    double scrollUnitsPerRow = 100.0;
     SCROLLINFO lastScrollInfo{};
     bool cfgEditViewOk = false;
     int cfgTopPitch = 127;
@@ -58,7 +58,7 @@ struct PianoGeometry
     void Refresh(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd, bool forceChunkRefresh = false);
 
     // Ultra-cheap scroll/size-only refresh (safe on WM_VSCROLL / WM_MOUSEWHEEL / WM_PAINT).
-    void RefreshScrollFast(HWND midiviewHwnd, HWND pianoHwnd);
+    void RefreshScrollFast(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd);
 
     // One-shot pixel scan of the freshly painted piano pane to lock exact rulerTopPx & blackKeyRightX.
     void ScanVisualMetricsFromDC(HDC hdc);
