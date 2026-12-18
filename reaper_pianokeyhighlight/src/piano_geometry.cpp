@@ -1,0 +1,616 @@
+#include "piano_geometry.h"
+#include "reaper_api.h"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace rpk
+{
+
+namespace
+{
+
+int QueryWindowDpi(HWND hwnd)
+{
+    using GetDpiForWindow_t = UINT(WINAPI*)(HWND);
+    static GetDpiForWindow_t fnGetDpiForWindow = []() -> GetDpiForWindow_t
+    {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        return user32 ? reinterpret_cast<GetDpiForWindow_t>(GetProcAddress(user32, "GetDpiForWindow")) : nullptr;
+    }();
+
+    if (fnGetDpiForWindow && hwnd)
+    {
+        const UINT d = fnGetDpiForWindow(hwnd);
+        if (d >= 48 && d <= 576) return static_cast<int>(d);
+    }
+
+    int dpi = 96;
+    if (hwnd)
+    {
+        HDC hdc = GetDC(hwnd);
+        if (hdc)
+        {
+            dpi = GetDeviceCaps(hdc, LOGPIXELSY);
+            ReleaseDC(hwnd, hdc);
+        }
+    }
+    return dpi > 0 ? dpi : 96;
+}
+
+int ColorManhattanDist(COLORREF a, COLORREF b)
+{
+    return std::abs(static_cast<int>(GetRValue(a)) - static_cast<int>(GetRValue(b))) +
+           std::abs(static_cast<int>(GetGValue(a)) - static_cast<int>(GetGValue(b))) +
+           std::abs(static_cast<int>(GetBValue(a)) - static_cast<int>(GetBValue(b)));
+}
+
+BOOL GetVertScrollInfo(HWND hwnd, SCROLLINFO& si)
+{
+    si = {};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_ALL;
+    if (g_api.CoolSB_GetScrollInfo && g_api.CoolSB_GetScrollInfo(hwnd, SB_VERT, &si))
+    {
+        return TRUE;
+    }
+    return ::GetScrollInfo(hwnd, SB_VERT, &si);
+}
+
+bool ParseTakeVerticalChunk(void* take, int& outTopPitch, double& outPixelsPerPitch, int& outVellaneTotalPx, std::string& outRawLine)
+{
+    if (!take || !g_api.GetMediaItemTake_Item || !g_api.GetItemStateChunk)
+    {
+        return false;
+    }
+
+    void* item = g_api.GetMediaItemTake_Item(take);
+    if (!item) return false;
+
+    int activeTakeIdx = 0;
+    if (g_api.CountTakes && g_api.GetTake)
+    {
+        const int nTakes = g_api.CountTakes(item);
+        for (int i = 0; i < nTakes; ++i)
+        {
+            if (g_api.GetTake(item, i) == take)
+            {
+                activeTakeIdx = i;
+                break;
+            }
+        }
+    }
+
+    static std::string chunkBuf;
+    if (chunkBuf.size() < 262144) chunkBuf.resize(262144);
+
+    bool gotChunk = false;
+    for (int attempt = 0; attempt < 6; ++attempt)
+    {
+        chunkBuf[0] = '\0';
+        if (!g_api.GetItemStateChunk(item, &chunkBuf[0], static_cast<int>(chunkBuf.size()), false))
+        {
+            return false;
+        }
+        const size_t len = std::strlen(chunkBuf.c_str());
+        if (len + 4 < chunkBuf.size() || chunkBuf.size() >= (8u * 1024u * 1024u))
+        {
+            gotChunk = true;
+            break;
+        }
+        chunkBuf.resize(chunkBuf.size() * 2);
+    }
+    if (!gotChunk) return false;
+
+    int currentTake = 0;
+    const char* matchedLine = nullptr;
+    size_t matchedLen = 0;
+    const char* fallbackLine = nullptr;
+    size_t fallbackLen = 0;
+    int vellaneActiveSum = 0;
+    int vellaneFallbackSum = 0;
+
+    const char* p = chunkBuf.c_str();
+    while (*p)
+    {
+        const char* lineStart = p;
+        while (*p && *p != '\n' && *p != '\r') ++p;
+        const char* lineEnd = p;
+        while (*p == '\n' || *p == '\r') ++p;
+
+        while (lineStart < lineEnd && (*lineStart == ' ' || *lineStart == '\t')) ++lineStart;
+        const size_t len = static_cast<size_t>(lineEnd - lineStart);
+
+        if (len >= 4 && std::strncmp(lineStart, "TAKE", 4) == 0 && (len == 4 || lineStart[4] == ' '))
+        {
+            ++currentTake;
+        }
+        else if (len > 12 && std::strncmp(lineStart, "CFGEDITVIEW ", 12) == 0)
+        {
+            if (!fallbackLine)
+            {
+                fallbackLine = lineStart;
+                fallbackLen = len;
+            }
+            if (currentTake == activeTakeIdx && !matchedLine)
+            {
+                matchedLine = lineStart;
+                matchedLen = len;
+            }
+        }
+        else if (len > 8 && std::strncmp(lineStart, "VELLANE ", 8) == 0)
+        {
+            // VELLANE <type> <me_height> <inline_height>
+            std::string vl(lineStart + 8, len - 8);
+            char* e1 = nullptr;
+            std::strtol(vl.c_str(), &e1, 10);
+            if (e1 && e1 != vl.c_str())
+            {
+                char* e2 = nullptr;
+                const long h = std::strtol(e1, &e2, 10);
+                if (e2 != e1 && h > 0 && h < 4000)
+                {
+                    if (currentTake == activeTakeIdx) vellaneActiveSum += static_cast<int>(h);
+                    else if (currentTake == 0) vellaneFallbackSum += static_cast<int>(h);
+                }
+            }
+        }
+    }
+
+    const char* useLine = matchedLine ? matchedLine : fallbackLine;
+    const size_t useLen = matchedLine ? matchedLen : fallbackLen;
+    if (!useLine) return false;
+
+    outRawLine.assign(useLine, useLen);
+    outVellaneTotalPx = matchedLine ? vellaneActiveSum : vellaneFallbackSum;
+
+    // CFGEDITVIEW <leftTick> <hZoom> <topPitchOffset> <pixelsPerPitch> ...
+    const char* ptr = outRawLine.c_str() + 12;
+    char* e1 = nullptr;
+    (void)std::strtod(ptr, &e1);
+    if (e1 == ptr) return false;
+
+    char* e2 = nullptr;
+    (void)std::strtod(e1, &e2);
+    if (e2 == e1) return false;
+
+    char* e3 = nullptr;
+    const double topPitchOffs = std::strtod(e2, &e3);
+    if (e3 == e2) return false;
+
+    char* e4 = nullptr;
+    const double pxPerPitch = std::strtod(e3, &e4);
+    if (e4 == e3 || pxPerPitch <= 0.5 || pxPerPitch > 512.0) return false;
+
+    outTopPitch = std::clamp(static_cast<int>(std::round(127.0 - topPitchOffs)), 0, 127);
+    outPixelsPerPitch = pxPerPitch;
+    return true;
+}
+
+int DetectRulerTopFromDC(HDC hdc, int w, int h)
+{
+    if (!hdc || w < 24 || h < 100) return -1;
+
+    const int xs[3] = { std::max(2, w - 4), std::max(2, w - 8), std::max(2, w - 16) };
+    COLORREF hdr[3]{};
+    for (int k = 0; k < 3; ++k)
+    {
+        hdr[k] = GetPixel(hdc, xs[k], 6);
+        if (hdr[k] == CLR_INVALID) return -1;
+    }
+
+    auto rowDiffers = [&](int y) -> bool
+    {
+        int hits = 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            const COLORREF c = GetPixel(hdc, xs[k], y);
+            if (c != CLR_INVALID && ColorManhattanDist(c, hdr[k]) >= 40)
+            {
+                ++hits;
+            }
+        }
+        return hits >= 2;
+    };
+
+    const int maxY = std::min(240, h - 12);
+    for (int y = 20; y <= maxY; ++y)
+    {
+        if (!rowDiffers(y)) continue;
+        int sustained = 1;
+        for (int dy = 1; dy < 8; ++dy)
+        {
+            if (rowDiffers(y + dy)) ++sustained;
+        }
+        if (sustained >= 6)
+        {
+            return y;
+        }
+    }
+    return -1;
+}
+
+int DetectBlackKeyRightXFromDC(HDC hdc, int w, int rulerTop, int pianoBottom, double rowH, double scrollY)
+{
+    if (!hdc || w < 24 || rowH < 3.0) return -1;
+
+    const int sampleLeftX = std::max(2, w / 8);
+    const int sampleRightX = std::max(sampleLeftX + 6, w - 4);
+
+    // Find a visible black key row well inside the piano roll area
+    for (int pitch = 126; pitch >= 1; --pitch)
+    {
+        if (!PianoGeometry::IsBlackKey(pitch)) continue;
+
+        const double yTop = static_cast<double>(rulerTop) + (127 - pitch) * rowH - scrollY;
+        const int yMid = static_cast<int>(std::floor(yTop + rowH * 0.5));
+        if (yMid < rulerTop + 8 || yMid > pianoBottom - 8) continue;
+
+        const COLORREF leftCol = GetPixel(hdc, sampleLeftX, yMid);
+        const COLORREF rightCol = GetPixel(hdc, sampleRightX, yMid);
+        if (leftCol == CLR_INVALID || rightCol == CLR_INVALID) continue;
+        if (ColorManhattanDist(leftCol, rightCol) < 40) continue;
+
+        // Scan leftward from rightCol until pixels match leftCol (black key right border)
+        for (int x = sampleRightX - 2; x > sampleLeftX + 4; --x)
+        {
+            const COLORREF c = GetPixel(hdc, x, yMid);
+            if (c == CLR_INVALID) continue;
+            if (ColorManhattanDist(c, leftCol) < ColorManhattanDist(c, rightCol))
+            {
+                // Verify 3 consecutive pixels belong to the black key
+                int hits = 1;
+                for (int dx = 1; dx <= 3 && (x - dx) > sampleLeftX; ++dx)
+                {
+                    const COLORREF c2 = GetPixel(hdc, x - dx, yMid);
+                    if (c2 != CLR_INVALID && ColorManhattanDist(c2, leftCol) < ColorManhattanDist(c2, rightCol))
+                    {
+                        ++hits;
+                    }
+                }
+                if (hits >= 3)
+                {
+                    const int edgeX = x + 1;
+                    // Sanity bounds: black keys span roughly 35%..85% of the piano pane width
+                    if (edgeX >= (w * 35) / 100 && edgeX <= (w * 85) / 100)
+                    {
+                        return edgeX;
+                    }
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
+void PianoGeometry::Refresh(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd, bool forceChunkRefresh)
+{
+    valid = false;
+    supported = false;
+    isNamedNotes = false;
+
+    if (!editorHwnd || !pianoHwnd || !IsWindow(editorHwnd) || !IsWindow(pianoHwnd))
+    {
+        return;
+    }
+
+    // Check MIDI Editor view mode: only Piano Roll (mode == 0) is chromatic/named-note vertically mapped
+    if (g_api.MIDIEditor_GetMode)
+    {
+        const int mode = g_api.MIDIEditor_GetMode(editorHwnd);
+        if (mode != 0)
+        {
+            return;
+        }
+    }
+
+    // Check view toggle states (only reliable for active MIDI editor, but safe fallback)
+    if (g_api.GetToggleCommandStateEx && g_api.MIDIEditor_GetActive && g_api.MIDIEditor_GetActive() == editorHwnd)
+    {
+        // Suspend highlighting cleanly when rows are folded/hidden (non-chromatic row mapping)
+        const int hideUnused = g_api.GetToggleCommandStateEx(MIDI_EDITOR_SECTION_ID, MIDI_CMD_HIDE_UNUSED_NOTE_ROWS);
+        const int hideUnusedUnnamed = g_api.GetToggleCommandStateEx(MIDI_EDITOR_SECTION_ID, MIDI_CMD_HIDE_UNUSED_AND_UNNAMED);
+        if (hideUnused == 1 || hideUnusedUnnamed == 1)
+        {
+            return;
+        }
+
+        const int namedMode = g_api.GetToggleCommandStateEx(MIDI_EDITOR_SECTION_ID, MIDI_CMD_MODE_NAMED_NOTES);
+        isNamedNotes = (namedMode == 1);
+    }
+
+    supported = true;
+
+    void* take = g_api.MIDIEditor_GetTake ? g_api.MIDIEditor_GetTake(editorHwnd) : nullptr;
+    if (take != lastTake)
+    {
+        lastTake = take;
+        cfgEditViewOk = false;
+    }
+
+    if (take && (forceChunkRefresh || !cfgEditViewOk))
+    {
+        int topP = 127;
+        double pxP = 16.0;
+        int velSum = 0;
+        std::string raw;
+        if (ParseTakeVerticalChunk(take, topP, pxP, velSum, raw))
+        {
+            cfgEditViewOk = true;
+            cfgTopPitch = topP;
+            cfgPixelsPerPitch = pxP;
+            vellaneTotalPx = velSum;
+            lastCfgLine = std::move(raw);
+        }
+    }
+
+    RefreshScrollFast(midiviewHwnd, pianoHwnd);
+}
+
+void PianoGeometry::RefreshScrollFast(HWND midiviewHwnd, HWND pianoHwnd)
+{
+    if (!supported || !pianoHwnd || !IsWindow(pianoHwnd))
+    {
+        valid = false;
+        return;
+    }
+
+    RECT rc{};
+    if (!GetClientRect(pianoHwnd, &rc))
+    {
+        valid = false;
+        return;
+    }
+
+    const int newW = rc.right - rc.left;
+    const int newH = rc.bottom - rc.top;
+    const int newDpi = QueryWindowDpi(pianoHwnd);
+
+    if (newW != clientWidth || newH != clientHeight || newDpi != dpi)
+    {
+        clientWidth = newW;
+        clientHeight = newH;
+        dpi = newDpi;
+        needsVisualScan = true;
+    }
+
+    if (clientWidth <= 4 || clientHeight <= 20)
+    {
+        valid = false;
+        return;
+    }
+
+    if (needsVisualScan || rulerTopPx <= 0 || rulerTopPx >= clientHeight)
+    {
+        rulerTopPx = static_cast<int>(std::round(64.0 * static_cast<double>(dpi) / 96.0));
+    }
+    if (blackKeyRightX <= 0 || blackKeyRightX >= clientWidth)
+    {
+        blackKeyRightX = static_cast<int>(std::round(static_cast<double>(clientWidth) * 0.62));
+    }
+
+    SCROLLINFO si{};
+    scrollInfoOk = (midiviewHwnd && IsWindow(midiviewHwnd) && GetVertScrollInfo(midiviewHwnd, si) != FALSE);
+    const UINT prevPage = lastScrollInfo.nPage;
+    lastScrollInfo = si;
+    scrollIsPixelSpace = false;
+
+    const int rangeSpanInclusive = si.nMax - si.nMin + 1;
+    const int rangeSpanExclusive = si.nMax - si.nMin;
+
+    if (scrollInfoOk && rangeSpanInclusive > 0 && rangeSpanInclusive <= 255 && si.nPage != prevPage)
+    {
+        // Row-space scrollbar zoom changed: mark CFGEDITVIEW for one-shot refresh on next housekeeping tick
+        cfgEditViewOk = false;
+    }
+
+    if (scrollInfoOk && rangeSpanInclusive >= 256)
+    {
+        // Pixel-space vertical scrollbar (standard in REAPER midiview):
+        // Total scrollable height = 128 * rowHeightPx; nPage = visible piano roll height (excludes ruler & CC lanes).
+        scrollIsPixelSpace = true;
+
+        double hInc = static_cast<double>(rangeSpanInclusive) / 128.0;
+        double hExc = static_cast<double>(rangeSpanExclusive) / 128.0;
+        if (rangeSpanInclusive % 128 == 0)
+        {
+            rowHeightPx = hInc;
+        }
+        else if (rangeSpanExclusive % 128 == 0)
+        {
+            rowHeightPx = hExc;
+        }
+        else
+        {
+            const double fracInc = std::abs(hInc - std::round(hInc));
+            const double fracExc = std::abs(hExc - std::round(hExc));
+            rowHeightPx = (fracInc <= fracExc) ? hInc : hExc;
+        }
+
+        scrollOffsetPx = static_cast<double>(si.nPos - si.nMin);
+        if (si.nPage > 0)
+        {
+            pianoBottomPx = std::min(clientHeight, rulerTopPx + static_cast<int>(si.nPage));
+        }
+        else
+        {
+            pianoBottomPx = std::max(rulerTopPx, clientHeight - vellaneTotalPx);
+        }
+    }
+    else if (scrollInfoOk && rangeSpanInclusive > 0 && rangeSpanInclusive <= 255)
+    {
+        // Row-space scrollbar (e.g. 0..127)
+        const double dpiScale = static_cast<double>(dpi) / 96.0;
+        rowHeightPx = cfgEditViewOk ? cfgPixelsPerPitch : (16.0 * dpiScale);
+        scrollOffsetPx = static_cast<double>(si.nPos - si.nMin) * rowHeightPx;
+        if (si.nPage > 0)
+        {
+            pianoBottomPx = std::min(clientHeight, rulerTopPx + static_cast<int>(std::round(static_cast<double>(si.nPage) * rowHeightPx)));
+        }
+        else
+        {
+            pianoBottomPx = std::max(rulerTopPx, clientHeight - vellaneTotalPx);
+        }
+    }
+    else if (cfgEditViewOk)
+    {
+        // Fallback purely to CFGEDITVIEW chunk data
+        rowHeightPx = cfgPixelsPerPitch;
+        scrollOffsetPx = static_cast<double>(127 - cfgTopPitch) * rowHeightPx;
+        pianoBottomPx = std::max(rulerTopPx, clientHeight - vellaneTotalPx);
+    }
+    else
+    {
+        valid = false;
+        return;
+    }
+
+    // Clamp pianoBottomPx to sensible client bounds
+    pianoBottomPx = std::clamp(pianoBottomPx, rulerTopPx, clientHeight);
+    valid = (rowHeightPx >= 1.0 && pianoBottomPx > rulerTopPx);
+}
+
+void PianoGeometry::ScanVisualMetricsFromDC(HDC hdc)
+{
+    if (!needsVisualScan || !hdc || !valid)
+    {
+        return;
+    }
+
+    const int detectedRuler = DetectRulerTopFromDC(hdc, clientWidth, clientHeight);
+    if (detectedRuler > 0 && detectedRuler < clientHeight - 20)
+    {
+        rulerTopPx = detectedRuler;
+        if (scrollInfoOk && scrollIsPixelSpace && lastScrollInfo.nPage > 0)
+        {
+            pianoBottomPx = std::min(clientHeight, rulerTopPx + static_cast<int>(lastScrollInfo.nPage));
+        }
+    }
+
+    if (!isNamedNotes)
+    {
+        const int detectedBlackX = DetectBlackKeyRightXFromDC(hdc, clientWidth, rulerTopPx, pianoBottomPx, rowHeightPx, scrollOffsetPx);
+        if (detectedBlackX > 0)
+        {
+            blackKeyRightX = detectedBlackX;
+        }
+    }
+
+    needsVisualScan = false;
+}
+
+bool PianoGeometry::GetPitchRowY(int pitch, int& outTop, int& outBottom) const noexcept
+{
+    if (!valid || pitch < 0 || pitch > 127) return false;
+
+    const double topF = static_cast<double>(rulerTopPx) + static_cast<double>(127 - pitch) * rowHeightPx - scrollOffsetPx;
+    const double botF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - pitch) * rowHeightPx - scrollOffsetPx;
+
+    outTop = static_cast<int>(std::floor(topF + 0.5));
+    outBottom = static_cast<int>(std::floor(botF + 0.5));
+    return outBottom > rulerTopPx && outTop < pianoBottomPx;
+}
+
+KeyVisualRects PianoGeometry::GetKeyRects(int pitch, bool usePianoShape) const noexcept
+{
+    KeyVisualRects out{};
+    if (!valid || pitch < 0 || pitch > 127) return out;
+
+    const double topF = static_cast<double>(rulerTopPx) + static_cast<double>(127 - pitch) * rowHeightPx - scrollOffsetPx;
+    const double botF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - pitch) * rowHeightPx - scrollOffsetPx;
+
+    auto clipRect = [&](int l, int t, int r, int b)
+    {
+        l = std::clamp(l, 0, clientWidth);
+        r = std::clamp(r, 0, clientWidth);
+        t = std::clamp(t, rulerTopPx, pianoBottomPx);
+        b = std::clamp(b, rulerTopPx, pianoBottomPx);
+        if (r > l && b > t && out.count < 2)
+        {
+            out.rects[out.count++] = RECT{ l, t, r, b };
+        }
+    };
+
+    const int rowTop = static_cast<int>(std::floor(topF + 0.5));
+    const int rowBot = static_cast<int>(std::floor(botF + 0.5));
+
+    if (!usePianoShape || isNamedNotes)
+    {
+        clipRect(0, rowTop, clientWidth, rowBot);
+        return out;
+    }
+
+    if (IsBlackKey(pitch))
+    {
+        clipRect(0, rowTop, blackKeyRightX, rowBot);
+        return out;
+    }
+
+    // White key: exact non-overlapping partition into left notch + right key body.
+    // Right body extends vertically to the midpoint of any adjacent black key row.
+    const bool aboveIsBlack = (pitch < 127) && IsBlackKey(pitch + 1);
+    const bool belowIsBlack = (pitch > 0) && IsBlackKey(pitch - 1);
+
+    const double rightTopF = aboveIsBlack ? (topF - rowHeightPx * 0.5) : topF;
+    const double rightBotF = belowIsBlack ? (botF + rowHeightPx * 0.5) : botF;
+
+    const int rightTop = static_cast<int>(std::floor(rightTopF + 0.5));
+    const int rightBot = static_cast<int>(std::floor(rightBotF + 0.5));
+
+    // Left segment (between black keys)
+    clipRect(0, rowTop, blackKeyRightX, rowBot);
+    // Right segment (full white key body)
+    clipRect(blackKeyRightX, rightTop, clientWidth, rightBot);
+
+    return out;
+}
+
+bool PianoGeometry::ComputeDirtyRect(uint64_t diffLo, uint64_t diffHi, bool usePianoShape, RECT& outRect) const noexcept
+{
+    if (!valid || (diffLo == 0 && diffHi == 0)) return false;
+
+    bool any = false;
+    RECT bounds{ clientWidth, pianoBottomPx, 0, rulerTopPx };
+
+    auto processWord = [&](uint64_t bits, int basePitch)
+    {
+        while (bits != 0)
+        {
+            const int bitIdx = std::countr_zero(bits);
+            bits &= (bits - 1);
+            const int pitch = basePitch + bitIdx;
+            const KeyVisualRects kr = GetKeyRects(pitch, usePianoShape);
+            for (int i = 0; i < kr.count; ++i)
+            {
+                bounds.left = std::min(bounds.left, kr.rects[i].left);
+                bounds.top = std::min(bounds.top, kr.rects[i].top);
+                bounds.right = std::max(bounds.right, kr.rects[i].right);
+                bounds.bottom = std::max(bounds.bottom, kr.rects[i].bottom);
+                any = true;
+            }
+        }
+    };
+
+    processWord(diffLo, 0);
+    processWord(diffHi, 64);
+
+    if (!any || bounds.right <= bounds.left || bounds.bottom <= bounds.top)
+    {
+        return false;
+    }
+
+    // Add 1px safety pad for rounding/subpixel borders
+    outRect.left = std::max<LONG>(0, bounds.left - 1);
+    outRect.top = std::max<LONG>(rulerTopPx, bounds.top - 1);
+    outRect.right = std::min<LONG>(clientWidth, bounds.right + 1);
+    outRect.bottom = std::min<LONG>(pianoBottomPx, bounds.bottom + 1);
+    return outRect.right > outRect.left && outRect.bottom > outRect.top;
+}
+
+} // namespace rpk

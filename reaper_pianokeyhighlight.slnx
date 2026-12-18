@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="reaper_pianokeyhighlight/reaper_pianokeyhighlight.vcxproj" Id="a4e91c7b-8f2d-4c5a-9b31-6e0f5d8c219a" />
+</Solution>
