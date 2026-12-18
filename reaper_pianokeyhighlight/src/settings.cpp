@@ -3,6 +3,7 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -175,8 +176,56 @@ enum ControlId : int
 
 HWND g_settingsHwnd = nullptr;
 HFONT g_uiFont = nullptr;
+HBRUSH g_darkBgBrush = nullptr;
+bool g_isDarkUi = false;
 std::function<void()> g_onChanged;
 COLORREF g_customColors[16]{};
+
+constexpr COLORREF DARK_BG_COL = RGB(43, 43, 43);       // Matches Windows DarkMode_Explorer checkbox bg
+constexpr COLORREF DARK_BTN_COL = RGB(56, 56, 56);
+constexpr COLORREF DARK_BTN_PRESSED = RGB(46, 46, 46);
+constexpr COLORREF DARK_BORDER_COL = RGB(84, 84, 84);
+constexpr COLORREF DARK_TEXT_COL = RGB(238, 238, 238);
+
+bool DetectWindowsDarkMode()
+{
+    DWORD val = 1;
+    DWORD sz = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS)
+    {
+        return val == 0;
+    }
+    return false;
+}
+
+void ApplyControlDarkTheme(HWND ctrl, bool dark)
+{
+    if (!ctrl || !dark) return;
+    using SetWindowTheme_t = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    static SetWindowTheme_t fnSetWindowTheme = []() -> SetWindowTheme_t
+    {
+        HMODULE h = GetModuleHandleW(L"uxtheme.dll");
+        if (!h) h = LoadLibraryW(L"uxtheme.dll");
+        return h ? reinterpret_cast<SetWindowTheme_t>(GetProcAddress(h, "SetWindowTheme")) : nullptr;
+    }();
+    if (fnSetWindowTheme)
+    {
+        fnSetWindowTheme(ctrl, L"DarkMode_Explorer", nullptr);
+    }
+}
+
+void ApplyTitleBarDarkMode(HWND hwnd, bool dark)
+{
+    if (!hwnd || !dark) return;
+    BOOL useDark = TRUE;
+    // Attribute 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+ / Win11), fallback 19 for older Win10
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &useDark, sizeof(useDark))))
+    {
+        DwmSetWindowAttribute(hwnd, 19, &useDark, sizeof(useDark));
+    }
+}
 
 void NotifyChanged()
 {
@@ -247,12 +296,25 @@ void DrawColorSwatch(const DRAWITEMSTRUCT* dis, COLORREF color, const wchar_t* l
     if (!dis) return;
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
+    const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
 
-    HBRUSH bg = CreateSolidBrush(GetSysColor(COLOR_BTNFACE));
-    FillRect(hdc, &rc, bg);
-    DeleteObject(bg);
+    if (g_isDarkUi)
+    {
+        HBRUSH bg = CreateSolidBrush(pressed ? DARK_BTN_PRESSED : DARK_BTN_COL);
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
 
-    DrawEdge(hdc, &rc, (dis->itemState & ODS_SELECTED) ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT);
+        HBRUSH border = CreateSolidBrush(DARK_BORDER_COL);
+        FrameRect(hdc, &rc, border);
+        DeleteObject(border);
+    }
+    else
+    {
+        HBRUSH bg = CreateSolidBrush(GetSysColor(COLOR_BTNFACE));
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
+        DrawEdge(hdc, &rc, pressed ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT);
+    }
 
     RECT swatch = rc;
     swatch.left += 5;
@@ -263,12 +325,14 @@ void DrawColorSwatch(const DRAWITEMSTRUCT* dis, COLORREF color, const wchar_t* l
     HBRUSH cb = CreateSolidBrush(color);
     FillRect(hdc, &swatch, cb);
     DeleteObject(cb);
-    FrameRect(hdc, &swatch, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    HBRUSH swBorder = CreateSolidBrush(g_isDarkUi ? RGB(24, 24, 24) : RGB(0, 0, 0));
+    FrameRect(hdc, &swatch, swBorder);
+    DeleteObject(swBorder);
 
     RECT textRc = rc;
     textRc.left = swatch.right + 8;
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, GetSysColor(COLOR_BTNTEXT));
+    SetTextColor(hdc, g_isDarkUi ? DARK_TEXT_COL : GetSysColor(COLOR_BTNTEXT));
     HFONT oldFont = g_uiFont ? static_cast<HFONT>(SelectObject(hdc, g_uiFont)) : nullptr;
     DrawTextW(hdc, label, -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (oldFont) SelectObject(hdc, oldFont);
@@ -281,6 +345,13 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_CREATE:
     {
         HINSTANCE hInst = reinterpret_cast<LPCREATESTRUCTW>(lParam)->hInstance;
+        g_isDarkUi = DetectWindowsDarkMode();
+        if (g_isDarkUi)
+        {
+            g_darkBgBrush = CreateSolidBrush(DARK_BG_COL);
+            ApplyTitleBarDarkMode(hwnd, true);
+        }
+
         NONCLIENTMETRICSW ncm{};
         ncm.cbSize = sizeof(ncm);
         if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
@@ -293,34 +364,38 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style, x, y, w, h, hwnd,
                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
             if (c && g_uiFont) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
+            if (c && g_isDarkUi && ((style & BS_TYPEMASK) != BS_OWNERDRAW))
+            {
+                ApplyControlDarkTheme(c, true);
+            }
             return c;
         };
 
         int y = 12;
-        addCtrl(L"BUTTON", L"Enable Piano Key Highlighter", BS_AUTOCHECKBOX, 14, y, 320, 22, IDC_CHK_ENABLED); y += 26;
-        addCtrl(L"BUTTON", L"Highlight during transport playback", BS_AUTOCHECKBOX, 14, y, 320, 22, IDC_CHK_PLAYBACK); y += 24;
-        addCtrl(L"BUTTON", L"Highlight selected notes while stopped", BS_AUTOCHECKBOX, 14, y, 320, 22, IDC_CHK_SELECTION); y += 24;
-        addCtrl(L"BUTTON", L"Highlight notes under edit/scrub cursor while stopped", BS_AUTOCHECKBOX, 14, y, 340, 22, IDC_CHK_SCRUB); y += 24;
-        addCtrl(L"BUTTON", L"Scrub highlight only while dragging/moving cursor", BS_AUTOCHECKBOX, 32, y, 320, 22, IDC_CHK_SCRUB_DRAG_ONLY); y += 24;
-        addCtrl(L"BUTTON", L"Include secondary editable/visible takes", BS_AUTOCHECKBOX, 14, y, 320, 22, IDC_CHK_SECONDARY_TAKES); y += 24;
-        addCtrl(L"BUTTON", L"Use full L/T piano-key geometry (unchecked = row strips)", BS_AUTOCHECKBOX, 14, y, 350, 22, IDC_CHK_PIANO_SHAPE); y += 24;
-        addCtrl(L"BUTTON", L"Use native theme piano key sprites (3D bevels & highlights)", BS_AUTOCHECKBOX, 14, y, 355, 22, IDC_CHK_THEME_SPRITES); y += 24;
-        addCtrl(L"BUTTON", L"Keep untouched theme color for playback (unchecked = tint)", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_NATIVE_PLAYBACK_COLOR); y += 24;
-        addCtrl(L"BUTTON", L"Replace REAPER's flat click/preview flash with 3D sprite", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_REPLACE_CLICK_FLASH); y += 24;
-        addCtrl(L"BUTTON", L"Custom color for mouse-hover key on MIDI roll", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_RECOLOR_HOVER); y += 30;
+        addCtrl(L"BUTTON", L"Enable Piano Key Highlighter", BS_AUTOCHECKBOX, 14, y, 360, 22, IDC_CHK_ENABLED); y += 26;
+        addCtrl(L"BUTTON", L"Highlight during transport playback", BS_AUTOCHECKBOX, 14, y, 360, 22, IDC_CHK_PLAYBACK); y += 24;
+        addCtrl(L"BUTTON", L"Highlight selected notes while stopped", BS_AUTOCHECKBOX, 14, y, 360, 22, IDC_CHK_SELECTION); y += 24;
+        addCtrl(L"BUTTON", L"Highlight notes under edit/scrub cursor while stopped", BS_AUTOCHECKBOX, 14, y, 360, 22, IDC_CHK_SCRUB); y += 24;
+        addCtrl(L"BUTTON", L"Scrub highlight only while dragging/moving cursor", BS_AUTOCHECKBOX, 32, y, 348, 22, IDC_CHK_SCRUB_DRAG_ONLY); y += 24;
+        addCtrl(L"BUTTON", L"Include secondary editable/visible takes", BS_AUTOCHECKBOX, 14, y, 360, 22, IDC_CHK_SECONDARY_TAKES); y += 24;
+        addCtrl(L"BUTTON", L"Use full L/T piano-key geometry (unchecked = row strips)", BS_AUTOCHECKBOX, 14, y, 366, 22, IDC_CHK_PIANO_SHAPE); y += 24;
+        addCtrl(L"BUTTON", L"Use native theme piano key sprites (3D bevels && highlights)", BS_AUTOCHECKBOX, 14, y, 368, 22, IDC_CHK_THEME_SPRITES); y += 24;
+        addCtrl(L"BUTTON", L"Keep untouched theme color for playback (unchecked = tint)", BS_AUTOCHECKBOX, 32, y, 356, 22, IDC_CHK_NATIVE_PLAYBACK_COLOR); y += 24;
+        addCtrl(L"BUTTON", L"Replace REAPER's flat click/preview flash with 3D sprite", BS_AUTOCHECKBOX, 32, y, 356, 22, IDC_CHK_REPLACE_CLICK_FLASH); y += 24;
+        addCtrl(L"BUTTON", L"Custom color for mouse-hover key on MIDI roll", BS_AUTOCHECKBOX, 32, y, 356, 22, IDC_CHK_RECOLOR_HOVER); y += 30;
 
-        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 110, 26, IDC_BTN_COL_PLAYBACK);
-        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 132, y, 110, 26, IDC_BTN_COL_SELECTION);
-        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 250, y, 110, 26, IDC_BTN_COL_SCRUB);
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 114, 26, IDC_BTN_COL_PLAYBACK);
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 136, y, 114, 26, IDC_BTN_COL_SELECTION);
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 258, y, 114, 26, IDC_BTN_COL_SCRUB);
         y += 32;
-        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 168, 26, IDC_BTN_COL_CLICK);
-        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 192, y, 168, 26, IDC_BTN_COL_HOVER);
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 175, 26, IDC_BTN_COL_CLICK);
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 197, y, 175, 26, IDC_BTN_COL_HOVER);
         y += 36;
 
         auto addSlider = [&](int lblId, int sldId, int minV, int maxV)
         {
-            addCtrl(L"STATIC", L"", 0, 14, y, 340, 18, lblId); y += 18;
-            HWND s = addCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, 10, y, 350, 24, sldId);
+            addCtrl(L"STATIC", L"", 0, 14, y, 360, 18, lblId); y += 18;
+            HWND s = addCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS, 10, y, 366, 24, sldId);
             SendMessageW(s, TBM_SETRANGE, TRUE, MAKELPARAM(minV, maxV));
             y += 28;
         };
@@ -335,6 +410,28 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         SyncControlsFromSettings(hwnd);
         return 0;
     }
+
+    case WM_ERASEBKGND:
+        if (g_isDarkUi && g_darkBgBrush)
+        {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(wParam), &rc, g_darkBgBrush);
+            return 1;
+        }
+        break;
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORDLG:
+        if (g_isDarkUi && g_darkBgBrush)
+        {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(hdc, DARK_TEXT_COL);
+            SetBkColor(hdc, DARK_BG_COL);
+            return reinterpret_cast<LRESULT>(g_darkBgBrush);
+        }
+        break;
 
     case WM_DRAWITEM:
     {
@@ -505,6 +602,11 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             DeleteObject(g_uiFont);
             g_uiFont = nullptr;
         }
+        if (g_darkBgBrush)
+        {
+            DeleteObject(g_darkBgBrush);
+            g_darkBgBrush = nullptr;
+        }
         g_settingsHwnd = nullptr;
         return 0;
 
@@ -542,7 +644,7 @@ void OpenSettingsWindow(HINSTANCE hInst, HWND parentHwnd, std::function<void()> 
         classRegistered = true;
     }
 
-    RECT rc{ 0, 0, 388, 604 };
+    RECT rc{ 0, 0, 404, 604 };
     AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOOLWINDOW);
 
     g_settingsHwnd = CreateWindowExW(
