@@ -30,6 +30,9 @@ public:
     OverlayRenderer(const OverlayRenderer&) = delete;
     OverlayRenderer& operator=(const OverlayRenderer&) = delete;
 
+    // Ensures an offscreen full-frame 32-bit DIB DC of at least (minW x minH) for atomic BitBlt compositing.
+    HDC EnsureFrameBuffer(HDC refDC, int minW, int minH);
+
     // Scans two 1px columns of the freshly painted piano pane to find any keys REAPER just filled
     // with its flat solid `midi_noteon_flash` color (mouse click, glissando, or note-edit preview).
     PitchMask DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, COLORREF flashCol);
@@ -70,6 +73,13 @@ private:
     PixelBGRA* m_keyPixels = nullptr;
     int m_keyBufW = 0;
     int m_keyBufH = 0;
+
+    // Reusable full-pane offscreen backbuffer for atomic zero-flicker BitBlt presentation
+    HDC m_frameDC = nullptr;
+    HBITMAP m_frameBmp = nullptr;
+    HBITMAP m_oldFrameBmp = nullptr;
+    int m_frameBufW = 0;
+    int m_frameBufH = 0;
 };
 
 } // namespace rpk

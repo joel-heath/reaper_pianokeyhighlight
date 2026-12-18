@@ -78,7 +78,27 @@ struct EditorContext
 
     uint64_t paintCount = 0;
     uint64_t transitionRepaints = 0;
+    uint64_t bitBltComposited = 0;
+    bool compositedThisPaint = false;
 };
+
+// IAT Hook for GDI32!BitBlt (eliminates 100% of 240 Hz DWM flicker by compositing off-screen
+// into our own DIB backbuffer before REAPER's BitBlt ever touches the visible window DC!).
+// Uses per-slot trampolines so chaining with other plugins (e.g. reaper_smoothscroll) never
+// bypasses hooks or recurses regardless of DLL load order.
+using BitBlt_t = BOOL(WINAPI*)(HDC, int, int, int, int, HDC, int, int, DWORD);
+
+constexpr size_t MAX_IAT_HOOK_SLOTS = 4;
+struct PatchedIatSlot
+{
+    HMODULE module = nullptr;
+    void** slot = nullptr;
+    BitBlt_t origFn = nullptr;
+    BitBlt_t hookFn = nullptr;
+};
+PatchedIatSlot g_iatSlots[MAX_IAT_HOOK_SLOTS]{};
+size_t g_iatSlotCount = 0;
+thread_local bool g_inBitBltHook = false;
 
 HINSTANCE g_hInst = nullptr;
 HWND g_msgHwnd = nullptr;
@@ -322,6 +342,206 @@ COLORREF QueryThemeFlashColor()
     return RGB(254, 193, 58);
 }
 
+bool IsClientOriginAligned(HDC hdc, HWND hwnd)
+{
+    POINT dcOrg{};
+    POINT clientOrg{ 0, 0 };
+    if (!GetDCOrgEx(hdc, &dcOrg) || !ClientToScreen(hwnd, &clientOrg))
+    {
+        return false;
+    }
+    return dcOrg.x == clientOrg.x && dcOrg.y == clientOrg.y;
+}
+
+EditorContext* FindEditorByPianoHwnd(HWND pianoHwnd)
+{
+    if (!pianoHwnd) return nullptr;
+    for (auto& [edHwnd, ctx] : g_editors)
+    {
+        if (ctx && ctx->pianoHwnd == pianoHwnd)
+        {
+            return ctx.get();
+        }
+    }
+    return nullptr;
+}
+
+BOOL HandleHookedBitBlt(size_t slotIdx, HDC hdcDest, int x, int y, int cx, int cy, HDC hdcSrc, int xSrc, int ySrc, DWORD rop)
+{
+    BitBlt_t nextFn = (slotIdx < g_iatSlotCount && g_iatSlots[slotIdx].origFn)
+        ? g_iatSlots[slotIdx].origFn
+        : &BitBlt;
+
+    if (!g_inBitBltHook && g_initialized && g_settings.enabled &&
+        hdcDest && hdcSrc && rop == SRCCOPY && cx > 0 && cy > 0 &&
+        GetObjectType(hdcSrc) == OBJ_MEMDC)
+    {
+        HWND dstWnd = WindowFromDC(hdcDest);
+        EditorContext* ctx = FindEditorByPianoHwnd(dstWnd);
+        if (ctx && IsClientOriginAligned(hdcDest, dstWnd))
+        {
+            g_inBitBltHook = true;
+            ctx->geom.RefreshScrollFast(ctx->editorHwnd, ctx->midiviewHwnd, dstWnd);
+
+            const int reqW = std::max(ctx->geom.clientWidth, x + cx);
+            const int reqH = std::max(ctx->geom.clientHeight, y + cy);
+            HDC frameDC = (ctx->geom.valid && ctx->geom.supported)
+                ? g_renderer.EnsureFrameBuffer(hdcSrc, reqW, reqH)
+                : nullptr;
+
+            if (frameDC)
+            {
+                // 1. Copy REAPER's freshly rendered offscreen keys into our private backbuffer
+                //    at exact client coordinates (never mutating REAPER's own hdcSrc LICE bitmap!)
+                ::BitBlt(frameDC, x, y, cx, cy, hdcSrc, xSrc, ySrc, SRCCOPY);
+
+                // 2. One-shot unobstructed visual scan (rulerTopPx, blackKeyRightX, blackKeyOverhang)
+                if (ctx->geom.needsVisualScan &&
+                    y <= 10 && (y + cy) >= std::min(120, ctx->geom.clientHeight) &&
+                    (x + cx) >= ctx->geom.clientWidth - 4)
+                {
+                    ctx->geom.ScanVisualMetricsFromDC(frameDC);
+                }
+
+                // 3. Detect any flat midi_noteon_flash keys & composite 3D sprites completely OFF-SCREEN
+                HRGN blitRgn = CreateRectRgn(x, y, x + cx, y + cy);
+                const COLORREF flashCol = QueryThemeFlashColor();
+                PitchMask flashMask{};
+                if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
+                    (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
+                {
+                    flashMask = g_renderer.DetectNativeFlashKeys(frameDC, blitRgn, ctx->geom, flashCol);
+                }
+
+                if (ctx->activeState.Any() || flashMask.Any())
+                {
+                    g_renderer.Render(frameDC, blitRgn, ctx->geom, ctx->activeState, flashMask, flashCol, g_settings, &g_themeSprites);
+                }
+
+                if (blitRgn) DeleteObject(blitRgn);
+
+                // 4. Present the finished highlighted piano pane in ONE SINGLE ATOMIC BitBlt!
+                ctx->compositedThisPaint = true;
+                ++ctx->bitBltComposited;
+                const BOOL ret = nextFn(hdcDest, x, y, cx, cy, frameDC, x, y, SRCCOPY);
+                g_inBitBltHook = false;
+                return ret;
+            }
+            g_inBitBltHook = false;
+        }
+    }
+
+    return nextFn(hdcDest, x, y, cx, cy, hdcSrc, xSrc, ySrc, rop);
+}
+
+BOOL WINAPI Hooked_BitBlt_0(HDC d, int x, int y, int cx, int cy, HDC s, int xs, int ys, DWORD r) { return HandleHookedBitBlt(0, d, x, y, cx, cy, s, xs, ys, r); }
+BOOL WINAPI Hooked_BitBlt_1(HDC d, int x, int y, int cx, int cy, HDC s, int xs, int ys, DWORD r) { return HandleHookedBitBlt(1, d, x, y, cx, cy, s, xs, ys, r); }
+BOOL WINAPI Hooked_BitBlt_2(HDC d, int x, int y, int cx, int cy, HDC s, int xs, int ys, DWORD r) { return HandleHookedBitBlt(2, d, x, y, cx, cy, s, xs, ys, r); }
+BOOL WINAPI Hooked_BitBlt_3(HDC d, int x, int y, int cx, int cy, HDC s, int xs, int ys, DWORD r) { return HandleHookedBitBlt(3, d, x, y, cx, cy, s, xs, ys, r); }
+
+BitBlt_t HookTrampolineForSlot(size_t idx)
+{
+    switch (idx)
+    {
+    case 0: return &Hooked_BitBlt_0;
+    case 1: return &Hooked_BitBlt_1;
+    case 2: return &Hooked_BitBlt_2;
+    case 3: return &Hooked_BitBlt_3;
+    default: return nullptr;
+    }
+}
+
+bool InstallBitBltHookForModule(HMODULE hMod)
+{
+    if (!hMod || g_iatSlotCount >= MAX_IAT_HOOK_SLOTS) return false;
+    for (size_t i = 0; i < g_iatSlotCount; ++i)
+    {
+        if (g_iatSlots[i].module == hMod) return true;
+    }
+
+    auto* base = reinterpret_cast<uint8_t*>(hMod);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+
+    const IMAGE_DATA_DIRECTORY& impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (impDir.VirtualAddress == 0 || impDir.Size == 0) return false;
+
+    auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + impDir.VirtualAddress);
+    for (; imp->Name != 0; ++imp)
+    {
+        const char* dllName = reinterpret_cast<const char*>(base + imp->Name);
+        if (_stricmp(dllName, "gdi32.dll") != 0) continue;
+
+        auto* origThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
+        auto* iatThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk);
+
+        for (; origThunk->u1.AddressOfData != 0; ++origThunk, ++iatThunk)
+        {
+            if (IMAGE_SNAP_BY_ORDINAL(origThunk->u1.Ordinal)) continue;
+            auto* importByName = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + origThunk->u1.AddressOfData);
+            if (std::strcmp(reinterpret_cast<const char*>(importByName->Name), "BitBlt") != 0) continue;
+
+            void** slot = reinterpret_cast<void**>(&iatThunk->u1.Function);
+            BitBlt_t origFn = reinterpret_cast<BitBlt_t>(*slot);
+            BitBlt_t hookFn = HookTrampolineForSlot(g_iatSlotCount);
+            if (!hookFn) return false;
+
+            DWORD oldProt = 0;
+            if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProt))
+            {
+                g_iatSlots[g_iatSlotCount] = { hMod, slot, origFn, hookFn };
+                ++g_iatSlotCount;
+                *slot = reinterpret_cast<void*>(hookFn);
+                DWORD dummy = 0;
+                VirtualProtect(slot, sizeof(void*), oldProt, &dummy);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void EnsureWindowModuleBitBltHooked(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd)) return;
+    HMODULE hMod = nullptr;
+    const LONG_PTR proc = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+    if (proc && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(proc), &hMod) && hMod)
+    {
+        InstallBitBltHookForModule(hMod);
+    }
+    InstallBitBltHookForModule(GetModuleHandleW(L"reaper_midi.dll"));
+}
+
+void InstallBitBltHook()
+{
+    InstallBitBltHookForModule(GetModuleHandleW(nullptr));
+    InstallBitBltHookForModule(GetModuleHandleW(L"reaper_midi.dll"));
+}
+
+void RemoveBitBltHook()
+{
+    for (size_t i = 0; i < g_iatSlotCount; ++i)
+    {
+        auto& entry = g_iatSlots[i];
+        if (!entry.slot) continue;
+        DWORD oldProt = 0;
+        if (VirtualProtect(entry.slot, sizeof(void*), PAGE_READWRITE, &oldProt))
+        {
+            if (*entry.slot == reinterpret_cast<void*>(entry.hookFn))
+            {
+                *entry.slot = reinterpret_cast<void*>(entry.origFn);
+            }
+            DWORD dummy = 0;
+            VirtualProtect(entry.slot, sizeof(void*), oldProt, &dummy);
+        }
+    }
+    g_iatSlotCount = 0;
+}
+
 void RefreshThemeSpritesIfNeeded(int dpi)
 {
     if (!g_settings.useThemeSprites) return;
@@ -442,6 +662,7 @@ void EnsureEditorSubclassed(HWND editorHwnd)
         if (SetWindowSubclass(ctx.pianoHwnd, PianoSubclassProc, SUBCLASS_ID_PIANO, reinterpret_cast<DWORD_PTR>(&ctx)))
         {
             ctx.pianoSubclassed = true;
+            EnsureWindowModuleBitBltHooked(ctx.pianoHwnd);
             ctx.geom.Refresh(ctx.editorHwnd, ctx.midiviewHwnd, ctx.pianoHwnd, true);
             InvalidateRect(ctx.pianoHwnd, nullptr, FALSE);
         }
@@ -494,48 +715,53 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
 
     case WM_PAINT:
     {
-        // Capture exact update region BEFORE REAPER's BeginPaint validates it, so we only
-        // alpha-blend over freshly repainted pixels (zero alpha accumulation on hover/partial paints).
+        // Capture exact update region BEFORE REAPER's BeginPaint validates it (fallback if BitBlt didn't fire).
         HRGN updateRgn = CreateRectRgn(0, 0, 0, 0);
         const int rgnType = updateRgn ? GetUpdateRgn(hwnd, updateRgn, FALSE) : ERROR;
+        if (ctx) ctx->compositedThisPaint = false;
 
         const LRESULT res = DefSubclassProc(hwnd, uMsg, wParam, lParam);
 
+        // Primary path: Hooked_BitBlt ALREADY composited off-screen and blitted atomically (zero flicker!).
+        // Only run the post-DefSubclassProc fallback if REAPER painted without calling BitBlt.
         if (ctx && g_settings.enabled && rgnType != NULLREGION)
         {
-            ctx->geom.RefreshScrollFast(ctx->editorHwnd, ctx->midiviewHwnd, hwnd);
-
-            HDC hdc = GetDC(hwnd);
-            if (hdc)
+            if (!ctx->compositedThisPaint)
             {
-                if (ctx->geom.needsVisualScan && ctx->geom.valid)
-                {
-                    RECT box{};
-                    if (rgnType == ERROR || !updateRgn || GetRgnBox(updateRgn, &box) == 0 ||
-                        (box.top <= 10 && box.bottom >= std::min(120, ctx->geom.clientHeight) &&
-                         box.right >= ctx->geom.clientWidth - 4))
-                    {
-                        ctx->geom.ScanVisualMetricsFromDC(hdc);
-                    }
-                }
+                ctx->geom.RefreshScrollFast(ctx->editorHwnd, ctx->midiviewHwnd, hwnd);
 
-                if (ctx->geom.valid && ctx->geom.supported)
+                HDC hdc = GetDC(hwnd);
+                if (hdc)
                 {
-                    HRGN clipRgn = (rgnType != ERROR) ? updateRgn : nullptr;
-                    const COLORREF flashCol = QueryThemeFlashColor();
-                    PitchMask flashMask{};
-                    if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
-                        (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
+                    if (ctx->geom.needsVisualScan && ctx->geom.valid)
                     {
-                        flashMask = g_renderer.DetectNativeFlashKeys(hdc, clipRgn, ctx->geom, flashCol);
+                        RECT box{};
+                        if (rgnType == ERROR || !updateRgn || GetRgnBox(updateRgn, &box) == 0 ||
+                            (box.top <= 10 && box.bottom >= std::min(120, ctx->geom.clientHeight) &&
+                             box.right >= ctx->geom.clientWidth - 4))
+                        {
+                            ctx->geom.ScanVisualMetricsFromDC(hdc);
+                        }
                     }
-                    if (ctx->activeState.Any() || flashMask.Any())
-                    {
-                        g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, flashMask, flashCol, g_settings, &g_themeSprites);
-                    }
-                }
 
-                ReleaseDC(hwnd, hdc);
+                    if (ctx->geom.valid && ctx->geom.supported)
+                    {
+                        HRGN clipRgn = (rgnType != ERROR) ? updateRgn : nullptr;
+                        const COLORREF flashCol = QueryThemeFlashColor();
+                        PitchMask flashMask{};
+                        if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
+                            (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
+                        {
+                            flashMask = g_renderer.DetectNativeFlashKeys(hdc, clipRgn, ctx->geom, flashCol);
+                        }
+                        if (ctx->activeState.Any() || flashMask.Any())
+                        {
+                            g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, flashMask, flashCol, g_settings, &g_themeSprites);
+                        }
+                    }
+
+                    ReleaseDC(hwnd, hdc);
+                }
             }
             ++ctx->paintCount;
         }
@@ -871,7 +1097,7 @@ void DumpDiagnosticsToConsole()
             "    rulerTop=%d pianoBottom=%d blackKeyRightX=%d bkOverhang=(%d,%d) rowHeight=%.3f scrollY=%.2f\n"
             "    SB_VERT: ok=%d unitsPerRow=%.2f nMin=%d nMax=%d nPage=%u nPos=%d\n"
             "    CFGEDITVIEW: ok=%d topPitch=%d pxPerPitch=%.2f vellaneSum=%d raw='%s'\n"
-            "    paints=%llu transitionRepaints=%llu activeMask(play=%016llX:%016llX sel=%016llX:%016llX scrub=%016llX:%016llX)\n",
+            "    paints=%llu bitBltAtomic=%llu transitionRepaints=%llu activeMask(play=%016llX:%016llX sel=%016llX:%016llX scrub=%016llX:%016llX)\n",
             idx++,
             ctx->editorHwnd, ctx->midiviewHwnd, ctx->pianoHwnd,
             (ctx->pianoHwnd && IsWindowVisible(ctx->pianoHwnd)) ? 1 : 0,
@@ -883,6 +1109,7 @@ void DumpDiagnosticsToConsole()
             g.cfgEditViewOk ? 1 : 0, g.cfgTopPitch, g.cfgPixelsPerPitch, g.vellaneTotalPx,
             g.lastCfgLine.c_str(),
             static_cast<unsigned long long>(ctx->paintCount),
+            static_cast<unsigned long long>(ctx->bitBltComposited),
             static_cast<unsigned long long>(ctx->transitionRepaints),
             static_cast<unsigned long long>(ctx->activeState.playback.hi),
             static_cast<unsigned long long>(ctx->activeState.playback.lo),
@@ -977,6 +1204,8 @@ void ShutdownPlugin()
         g_api.Register("-hookcustommenu", reinterpret_cast<void*>(&CustomMenuHook));
     }
 
+    RemoveBitBltHook();
+
     for (auto& [hwnd, ctx] : g_editors)
     {
         if (ctx) DetachEditorContext(*ctx);
@@ -1019,6 +1248,7 @@ extern "C" __declspec(dllexport) int ReaperPluginEntry(HINSTANCE hInstance, reap
     g_hInst = hInstance;
     QueryPerformanceFrequency(&g_qpcFreq);
     LoadSettings();
+    InstallBitBltHook();
 
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);

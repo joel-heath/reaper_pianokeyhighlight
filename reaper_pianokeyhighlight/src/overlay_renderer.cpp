@@ -51,6 +51,24 @@ void OverlayRenderer::Cleanup()
     m_keyPixels = nullptr;
     m_keyBufW = 0;
     m_keyBufH = 0;
+
+    if (m_frameDC)
+    {
+        if (m_oldFrameBmp)
+        {
+            SelectObject(m_frameDC, m_oldFrameBmp);
+            m_oldFrameBmp = nullptr;
+        }
+        DeleteDC(m_frameDC);
+        m_frameDC = nullptr;
+    }
+    if (m_frameBmp)
+    {
+        DeleteObject(m_frameBmp);
+        m_frameBmp = nullptr;
+    }
+    m_frameBufW = 0;
+    m_frameBufH = 0;
 }
 
 uint32_t OverlayRenderer::PackPremulBGRA(COLORREF color, uint8_t alpha) noexcept
@@ -164,6 +182,56 @@ bool OverlayRenderer::EnsureKeyBuffer(HDC refDC, int minW, int minH)
     m_keyBufW = newW;
     m_keyBufH = newH;
     return true;
+}
+
+HDC OverlayRenderer::EnsureFrameBuffer(HDC refDC, int minW, int minH)
+{
+    if (!refDC || minW <= 0 || minH <= 0) return nullptr;
+    if (m_frameDC && m_frameBmp && m_frameBufW >= minW && m_frameBufH >= minH)
+    {
+        return m_frameDC;
+    }
+
+    const int newW = std::max(minW, std::max(m_frameBufW, 256));
+    const int newH = std::max(minH, std::max(m_frameBufH, 1024));
+
+    if (!m_frameDC)
+    {
+        m_frameDC = CreateCompatibleDC(refDC);
+        if (!m_frameDC) return nullptr;
+    }
+    if (m_oldFrameBmp)
+    {
+        SelectObject(m_frameDC, m_oldFrameBmp);
+        m_oldFrameBmp = nullptr;
+    }
+    if (m_frameBmp)
+    {
+        DeleteObject(m_frameBmp);
+        m_frameBmp = nullptr;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = newW;
+    bmi.bmiHeader.biHeight = -newH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    m_frameBmp = CreateDIBSection(m_frameDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!m_frameBmp || !bits)
+    {
+        m_frameBufW = 0;
+        m_frameBufH = 0;
+        return nullptr;
+    }
+
+    m_oldFrameBmp = static_cast<HBITMAP>(SelectObject(m_frameDC, m_frameBmp));
+    m_frameBufW = newW;
+    m_frameBufH = newH;
+    return m_frameDC;
 }
 
 void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx,
