@@ -10,6 +10,7 @@ add_library(reaper_pianokeyhighlight SHARED
     reaper_pianokeyhighlight/src/settings.cpp
     reaper_pianokeyhighlight/src/note_cache.cpp
     reaper_pianokeyhighlight/src/piano_geometry.cpp
+    reaper_pianokeyhighlight/src/theme_sprites.cpp
     reaper_pianokeyhighlight/src/overlay_renderer.cpp
     reaper_pianokeyhighlight/src/vblank_pacer.cpp
     reaper_pianokeyhighlight/src/dllmain.cpp
@@ -40,6 +41,9 @@ target_link_libraries(reaper_pianokeyhighlight PRIVATE
     dxgi
     winmm
     comdlg32
+    windowscodecs
+    shlwapi
+    ole32
 )
 
 set_target_properties(reaper_pianokeyhighlight PROPERTIES

@@ -72,6 +72,10 @@ struct PianoGeometry
     // Computes 1 or 2 non-overlapping visual rects for a MIDI pitch (clipped to piano roll bounds).
     KeyVisualRects GetKeyRects(int pitch, bool usePianoShape) const noexcept;
 
+    // Computes the unclipped full-width white-key sprite frame [0, rightTopRaw, clientWidth, rightBot]
+    // and its exact visible sub-rects (excluding adjacent black keys) for 9-slice theme sprite rendering.
+    bool GetWhiteKeySpriteLayout(int pitch, RECT& outFullFrame, KeyVisualRects& outDrawRects) const noexcept;
+
     // Computes the union bounding rect for a set of changed pitches (for minimal InvalidateRect).
     bool ComputeDirtyRect(uint64_t diffLo, uint64_t diffHi, bool usePianoShape, RECT& outRect) const noexcept;
 

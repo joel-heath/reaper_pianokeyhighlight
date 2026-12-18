@@ -706,6 +706,79 @@ KeyVisualRects PianoGeometry::GetKeyRects(int pitch, bool usePianoShape) const n
     return out;
 }
 
+bool PianoGeometry::GetWhiteKeySpriteLayout(int pitch, RECT& outFullFrame, KeyVisualRects& outDrawRects) const noexcept
+{
+    outDrawRects = {};
+    if (!valid || pitch < 0 || pitch > 127 || IsBlackKey(pitch) || isNamedNotes) return false;
+
+    const double topF = static_cast<double>(rulerTopPx) + static_cast<double>(127 - pitch) * rowHeightPx - scrollOffsetPx;
+    const double botF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - pitch) * rowHeightPx - scrollOffsetPx;
+    const int rowTop = static_cast<int>(std::floor(topF + 0.5));
+    const int rowBot = static_cast<int>(std::floor(botF + 0.5));
+
+    const int octaveBase = (pitch / 12) * 12;
+    const int semi = pitch % 12;
+
+    double rightTopF = topF;
+    double rightBotF = botF;
+    if (semi <= 4)
+    {
+        const double cBotF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - octaveBase) * rowHeightPx - scrollOffsetPx;
+        const double whiteH = (5.0 / 3.0) * rowHeightPx;
+        const int whiteIdx = semi / 2;
+        rightBotF = cBotF - static_cast<double>(whiteIdx) * whiteH;
+        rightTopF = cBotF - static_cast<double>(whiteIdx + 1) * whiteH;
+    }
+    else
+    {
+        const double fBotF = static_cast<double>(rulerTopPx) + static_cast<double>(128 - (octaveBase + 5)) * rowHeightPx - scrollOffsetPx;
+        const double whiteH = (7.0 / 4.0) * rowHeightPx;
+        const int whiteIdx = (semi - 5) / 2;
+        rightBotF = fBotF - static_cast<double>(whiteIdx) * whiteH;
+        rightTopF = fBotF - static_cast<double>(whiteIdx + 1) * whiteH;
+    }
+
+    const double topOfPitch127 = static_cast<double>(rulerTopPx) - scrollOffsetPx;
+    if (rightTopF < topOfPitch127) rightTopF = topOfPitch127;
+
+    const int rightTopRaw = static_cast<int>(std::floor(rightTopF + 0.5));
+    const int rightBot = static_cast<int>(std::floor(rightBotF + 0.5));
+
+    outFullFrame = RECT{ 0, rightTopRaw, clientWidth, rightBot };
+    if (rightBot <= rulerTopPx || rightTopRaw >= pianoBottomPx || rightBot <= rightTopRaw)
+    {
+        return false;
+    }
+
+    auto clipRect = [&](int l, int t, int r, int b)
+    {
+        l = std::clamp(l, 0, clientWidth);
+        r = std::clamp(r, 0, clientWidth);
+        t = std::clamp(t, rulerTopPx, pianoBottomPx);
+        b = std::clamp(b, rulerTopPx, pianoBottomPx);
+        if (r > l && b > t && outDrawRects.count < 2)
+        {
+            outDrawRects.rects[outDrawRects.count++] = RECT{ l, t, r, b };
+        }
+    };
+
+    const bool aboveIsBlack = (pitch < 127) && IsBlackKey(pitch + 1);
+    const bool belowIsBlack = (pitch > 0) && IsBlackKey(pitch - 1);
+
+    // Left segment: exclude adjacent black keys, but include row 0 (top divider + bevel) on E/B
+    int leftTop = aboveIsBlack ? (rowTop + blackKeyBottomOverhangPx) : rightTopRaw;
+    int leftBot = belowIsBlack ? (rowBot - blackKeyTopOverhangPx) : rightBot;
+    if (leftTop >= leftBot)
+    {
+        leftTop = rowTop;
+        leftBot = rowBot;
+    }
+
+    clipRect(0, leftTop, blackKeyRightX, leftBot);
+    clipRect(blackKeyRightX, rightTopRaw, clientWidth, rightBot);
+    return outDrawRects.count > 0;
+}
+
 bool PianoGeometry::ComputeDirtyRect(uint64_t diffLo, uint64_t diffHi, bool usePianoShape, RECT& outRect) const noexcept
 {
     if (!valid || (diffLo == 0 && diffHi == 0)) return false;

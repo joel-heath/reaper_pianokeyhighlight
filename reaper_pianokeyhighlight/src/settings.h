@@ -21,7 +21,9 @@ struct Settings
     bool highlightScrub = true;
     bool scrubOnlyWhileDragging = false;
     bool includeSecondaryTakes = true;
-    bool usePianoKeyShape = true; // true = L/T piano key geometry, false = uniform horizontal rows
+    bool usePianoKeyShape = true;        // true = L/T piano key geometry, false = uniform horizontal rows
+    bool useThemeSprites = true;         // true = render active theme's piano_*_key_sel.png sprites
+    bool useNativePlaybackColor = true;  // true = untouched native theme sprite color for playback
 
     // Colors stored as Win32 COLORREF (0x00BBGGRR)
     COLORREF playbackColor = RGB(56, 189, 248);   // Vibrant sky cyan-blue

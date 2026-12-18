@@ -84,6 +84,8 @@ struct ReaperApi
     // UI / Scroll / ExtState / Menu / Console
     BOOL (*CoolSB_GetScrollInfo)(HWND hwnd, int nBar, LPSCROLLINFO lpsi) = nullptr;
     int (*GetToggleCommandStateEx)(int section_id, int command_id) = nullptr;
+    const char* (*GetLastColorThemeFile)() = nullptr;
+    const char* (*GetResourcePath)() = nullptr;
     const char* (*GetExtState)(const char* section, const char* key) = nullptr;
     void (*SetExtState)(const char* section, const char* key, const char* val, bool persist) = nullptr;
     bool (*AddExtensionsMainMenu)() = nullptr;

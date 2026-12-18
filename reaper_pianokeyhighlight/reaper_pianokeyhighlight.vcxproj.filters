@@ -15,6 +15,7 @@
     <ClInclude Include="src\settings.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\note_cache.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\piano_geometry.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\theme_sprites.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\overlay_renderer.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="src\vblank_pacer.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
@@ -23,6 +24,7 @@
     <ClCompile Include="src\settings.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\note_cache.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\piano_geometry.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\theme_sprites.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\overlay_renderer.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\vblank_pacer.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\dllmain.cpp"><Filter>Source Files</Filter></ClCompile>

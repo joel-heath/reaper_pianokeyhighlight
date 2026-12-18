@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "note_cache.h"
 #include "piano_geometry.h"
+#include "theme_sprites.h"
 #include "overlay_renderer.h"
 #include "vblank_pacer.h"
 
@@ -84,6 +85,7 @@ HWND g_msgHwnd = nullptr;
 bool g_initialized = false;
 
 NoteCache g_noteCache;
+ThemeSprites g_themeSprites;
 OverlayRenderer g_renderer;
 VBlankPacer g_pacer;
 
@@ -307,8 +309,27 @@ void EvaluateAllEditors(bool immediateRedraw)
     }
 }
 
+void RefreshThemeSpritesIfNeeded(int dpi)
+{
+    if (!g_settings.useThemeSprites) return;
+    const char* themeFile = g_api.GetLastColorThemeFile ? g_api.GetLastColorThemeFile() : nullptr;
+    const char* resPath = g_api.GetResourcePath ? g_api.GetResourcePath() : nullptr;
+    g_themeSprites.EnsureLoaded(themeFile, resPath, dpi);
+    g_themeSprites.EnsureColorVariants(g_settings.useNativePlaybackColor,
+                                       g_settings.playbackColor,
+                                       g_settings.scrubColor,
+                                       g_settings.selectionColor);
+}
+
 void ForceRepaintAllPianos()
 {
+    int dpi = 96;
+    for (auto& [hwnd, ctx] : g_editors)
+    {
+        if (ctx && ctx->geom.dpi > 0) { dpi = ctx->geom.dpi; break; }
+    }
+    RefreshThemeSpritesIfNeeded(dpi);
+
     for (auto& [hwnd, ctx] : g_editors)
     {
         if (!ctx) continue;
@@ -487,7 +508,7 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
                 if (ctx->activeState.Any() && ctx->geom.valid && ctx->geom.supported)
                 {
                     HRGN clipRgn = (rgnType != ERROR) ? updateRgn : nullptr;
-                    g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, g_settings);
+                    g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, g_settings, &g_themeSprites);
                 }
 
                 ReleaseDC(hwnd, hdc);
@@ -712,6 +733,7 @@ void OnReaperTimer()
     }
 
     // 2. Clean up any closed editors and refresh geometry mode/take state
+    int activeDpi = 96;
     for (auto it = g_editors.begin(); it != g_editors.end(); )
     {
         if (!IsWindow(it->first))
@@ -724,8 +746,15 @@ void OnReaperTimer()
             EditorContext& ctx = *it->second;
             EnsureEditorSubclassed(it->first);
             ctx.geom.Refresh(ctx.editorHwnd, ctx.midiviewHwnd, ctx.pianoHwnd, false);
+            if (ctx.geom.dpi > 0) activeDpi = ctx.geom.dpi;
             ++it;
         }
+    }
+
+    // 2b. Lazily reload theme sprites if user switched REAPER color themes or DPI
+    if (!g_editors.empty())
+    {
+        RefreshThemeSpritesIfNeeded(activeDpi);
     }
 
     // 3. Periodically prune deleted takes from the note cache (~every 2 seconds)
@@ -777,7 +806,8 @@ void DumpDiagnosticsToConsole()
     char buf[1024]{};
     std::snprintf(buf, sizeof(buf),
         "=== REAPER Piano Key Highlighter Diagnostics ===\n"
-        "Enabled=%d Playback=%d Selection=%d Scrub=%d (DragOnly=%d) SecondaryTakes=%d PianoShape=%d\n"
+        "Enabled=%d Playback=%d Selection=%d Scrub=%d (DragOnly=%d) SecondaryTakes=%d PianoShape=%d ThemeSprites=%d (NativePlay=%d)\n"
+        "Theme Sprites: whiteNorm=%d whiteSel=%d blackSel=%d dpiTier=%d file='%s' resolved='%s'\n"
         "VBlank Pacer: active=%d usingDxgi=%d output='%s' ticks=%llu dxgiFallbacks=%llu\n"
         "NoteCache: cachedTakes=%zu totalRebuilds=%llu\n"
         "Tracked MIDI Editors: %zu\n",
@@ -788,6 +818,14 @@ void DumpDiagnosticsToConsole()
         g_settings.scrubOnlyWhileDragging ? 1 : 0,
         g_settings.includeSecondaryTakes ? 1 : 0,
         g_settings.usePianoKeyShape ? 1 : 0,
+        g_settings.useThemeSprites ? 1 : 0,
+        g_settings.useNativePlaybackColor ? 1 : 0,
+        g_themeSprites.HasNormalWhiteSprite() ? 1 : 0,
+        g_themeSprites.HasWhiteSprites() ? 1 : 0,
+        g_themeSprites.HasBlackSprites() ? 1 : 0,
+        g_themeSprites.LoadedDpiTier(),
+        g_themeSprites.LoadedThemePath().c_str(),
+        g_themeSprites.ResolvedAssetSource().c_str(),
         ps.active ? 1 : 0,
         ps.usingDxgi ? 1 : 0,
         ps.outputName.c_str(),
@@ -923,6 +961,7 @@ void ShutdownPlugin()
 
     CloseSettingsWindow();
     g_renderer.Cleanup();
+    g_themeSprites.Clear();
     g_noteCache.Clear();
 
     if (g_msgHwnd)

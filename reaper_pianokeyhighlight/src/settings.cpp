@@ -91,6 +91,8 @@ void LoadSettings()
     g_settings.scrubOnlyWhileDragging = ReadBoolExt("scrub_only_while_dragging_v2", false);
     g_settings.includeSecondaryTakes = ReadBoolExt("include_secondary_takes", true);
     g_settings.usePianoKeyShape = ReadBoolExt("use_piano_key_shape", true);
+    g_settings.useThemeSprites = ReadBoolExt("use_theme_sprites", true);
+    g_settings.useNativePlaybackColor = ReadBoolExt("use_native_playback_color", true);
 
     g_settings.playbackColor = ReadColorExt("playback_color", RGB(56, 189, 248));
     g_settings.selectionColor = ReadColorExt("selection_color", RGB(250, 204, 21));
@@ -112,6 +114,8 @@ void SaveSettings()
     WriteBoolExt("scrub_only_while_dragging_v2", g_settings.scrubOnlyWhileDragging);
     WriteBoolExt("include_secondary_takes", g_settings.includeSecondaryTakes);
     WriteBoolExt("use_piano_key_shape", g_settings.usePianoKeyShape);
+    WriteBoolExt("use_theme_sprites", g_settings.useThemeSprites);
+    WriteBoolExt("use_native_playback_color", g_settings.useNativePlaybackColor);
 
     WriteColorExt("playback_color", g_settings.playbackColor);
     WriteColorExt("selection_color", g_settings.selectionColor);
@@ -137,6 +141,8 @@ enum ControlId : int
     IDC_CHK_SCRUB_DRAG_ONLY,
     IDC_CHK_SECONDARY_TAKES,
     IDC_CHK_PIANO_SHAPE,
+    IDC_CHK_THEME_SPRITES,
+    IDC_CHK_NATIVE_PLAYBACK_COLOR,
 
     IDC_BTN_COL_PLAYBACK,
     IDC_BTN_COL_SELECTION,
@@ -194,6 +200,8 @@ void SyncControlsFromSettings(HWND hwnd)
     CheckDlgButton(hwnd, IDC_CHK_SCRUB_DRAG_ONLY, g_settings.scrubOnlyWhileDragging ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd, IDC_CHK_SECONDARY_TAKES, g_settings.includeSecondaryTakes ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd, IDC_CHK_PIANO_SHAPE, g_settings.usePianoKeyShape ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_THEME_SPRITES, g_settings.useThemeSprites ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_NATIVE_PLAYBACK_COLOR, g_settings.useNativePlaybackColor ? BST_CHECKED : BST_UNCHECKED);
 
     SendDlgItemMessageW(hwnd, IDC_SLD_ALPHA_PLAYBACK, TBM_SETPOS, TRUE, g_settings.playbackAlpha);
     SendDlgItemMessageW(hwnd, IDC_SLD_ALPHA_SELECTION, TBM_SETPOS, TRUE, g_settings.selectionAlpha);
@@ -281,7 +289,9 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         addCtrl(L"BUTTON", L"Highlight notes under edit/scrub cursor while stopped", BS_AUTOCHECKBOX, 14, y, 340, 22, IDC_CHK_SCRUB); y += 24;
         addCtrl(L"BUTTON", L"Scrub highlight only while dragging/moving cursor", BS_AUTOCHECKBOX, 32, y, 320, 22, IDC_CHK_SCRUB_DRAG_ONLY); y += 24;
         addCtrl(L"BUTTON", L"Include secondary editable/visible takes", BS_AUTOCHECKBOX, 14, y, 320, 22, IDC_CHK_SECONDARY_TAKES); y += 24;
-        addCtrl(L"BUTTON", L"Use full L/T piano-key geometry (unchecked = row strips)", BS_AUTOCHECKBOX, 14, y, 350, 22, IDC_CHK_PIANO_SHAPE); y += 30;
+        addCtrl(L"BUTTON", L"Use full L/T piano-key geometry (unchecked = row strips)", BS_AUTOCHECKBOX, 14, y, 350, 22, IDC_CHK_PIANO_SHAPE); y += 24;
+        addCtrl(L"BUTTON", L"Use native theme piano key sprites (3D bevels & highlights)", BS_AUTOCHECKBOX, 14, y, 355, 22, IDC_CHK_THEME_SPRITES); y += 24;
+        addCtrl(L"BUTTON", L"Keep untouched theme color for playback (unchecked = tint)", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_NATIVE_PLAYBACK_COLOR); y += 30;
 
         addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 110, 26, IDC_BTN_COL_PLAYBACK);
         addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 132, y, 110, 26, IDC_BTN_COL_SELECTION);
@@ -359,6 +369,14 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         case IDC_CHK_PIANO_SHAPE:
             g_settings.usePianoKeyShape = (IsDlgButtonChecked(hwnd, id) == BST_CHECKED);
+            NotifyChanged();
+            return 0;
+        case IDC_CHK_THEME_SPRITES:
+            g_settings.useThemeSprites = (IsDlgButtonChecked(hwnd, id) == BST_CHECKED);
+            NotifyChanged();
+            return 0;
+        case IDC_CHK_NATIVE_PLAYBACK_COLOR:
+            g_settings.useNativePlaybackColor = (IsDlgButtonChecked(hwnd, id) == BST_CHECKED);
             NotifyChanged();
             return 0;
         case IDC_BTN_COL_PLAYBACK:
@@ -466,7 +484,7 @@ void OpenSettingsWindow(HINSTANCE hInst, HWND parentHwnd, std::function<void()> 
         classRegistered = true;
     }
 
-    RECT rc{ 0, 0, 382, 476 };
+    RECT rc{ 0, 0, 388, 524 };
     AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOOLWINDOW);
 
     g_settingsHwnd = CreateWindowExW(
