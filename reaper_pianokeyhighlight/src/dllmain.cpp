@@ -522,15 +522,16 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
                 if (ctx->geom.valid && ctx->geom.supported)
                 {
                     HRGN clipRgn = (rgnType != ERROR) ? updateRgn : nullptr;
+                    const COLORREF flashCol = QueryThemeFlashColor();
                     PitchMask flashMask{};
                     if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
                         (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
                     {
-                        flashMask = g_renderer.DetectNativeFlashKeys(hdc, clipRgn, ctx->geom, QueryThemeFlashColor());
+                        flashMask = g_renderer.DetectNativeFlashKeys(hdc, clipRgn, ctx->geom, flashCol);
                     }
                     if (ctx->activeState.Any() || flashMask.Any())
                     {
-                        g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, flashMask, g_settings, &g_themeSprites);
+                        g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, flashMask, flashCol, g_settings, &g_themeSprites);
                     }
                 }
 

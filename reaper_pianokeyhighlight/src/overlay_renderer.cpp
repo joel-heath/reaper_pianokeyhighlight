@@ -166,7 +166,8 @@ bool OverlayRenderer::EnsureKeyBuffer(HDC refDC, int minW, int minH)
     return true;
 }
 
-void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx, const ThemeSprites& sprites)
+void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx,
+                                         COLORREF flashCol, const ThemeSprites& sprites)
 {
     RECT fullRc{};
     KeyVisualRects drawRects{};
@@ -183,6 +184,10 @@ void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int
     if (!sprSel.Valid()) return;
     const bool hasNorm = sprites.HasNormalWhiteSprite();
     const NineSliceSprite& sprNorm = sprites.WhiteNormal();
+    const bool isFlashReplace = (modeIdx == 3);
+    const int lumaFlash = (static_cast<int>(GetRValue(flashCol)) * 77 +
+                           static_cast<int>(GetGValue(flashCol)) * 150 +
+                           static_cast<int>(GetBValue(flashCol)) * 29) >> 8;
 
     for (int ri = 0; ri < drawRects.count; ++ri)
     {
@@ -213,16 +218,30 @@ void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int
                 uint8_t outG = s.g;
                 uint8_t outB = s.b;
 
-                // Preserve neutral-gray darkening (octave labels like "C4" and soft 3D black-key shadows)
-                // without double-darkening if the key is already hovered/colored by REAPER.
-                if (hasNorm)
+                const int lumaD = (d.r * 77 + d.g * 150 + d.b * 29) >> 8;
+
+                if (isFlashReplace)
                 {
+                    // REAPER anti-aliases the "C5" label directly over the flat flashCol background.
+                    // Any pixel darker than flashCol (inside the key body, excluding the top/bottom 1px edges)
+                    // carries the exact anti-aliased text coverage -> preserve it cleanly!
+                    if (fy > 1 && fy < fullH - 1 && lumaFlash > 24 && lumaD + 6 < lumaFlash)
+                    {
+                        const int scale = std::clamp((lumaD * 256) / lumaFlash, 0, 256);
+                        outR = static_cast<uint8_t>((s.r * scale) >> 8);
+                        outG = static_cast<uint8_t>((s.g * scale) >> 8);
+                        outB = static_cast<uint8_t>((s.b * scale) >> 8);
+                    }
+                }
+                else if (hasNorm)
+                {
+                    // Preserve neutral-gray darkening (octave labels like "C4" and soft 3D black-key shadows)
+                    // without double-darkening if the key is already hovered/colored by REAPER.
                     const int maxD = std::max({ d.r, d.g, d.b });
                     const int minD = std::min({ d.r, d.g, d.b });
                     if (maxD - minD < 24)
                     {
                         const PixelBGRA wn = sprNorm.Sample9Slice(fx, fy, fullW, fullH);
-                        const int lumaD = (d.r * 77 + d.g * 150 + d.b * 29) >> 8;
                         const int lumaW = (wn.r * 77 + wn.g * 150 + wn.b * 29) >> 8;
                         if (lumaW > 24 && lumaD + 6 < lumaW)
                         {
@@ -399,7 +418,7 @@ PitchMask OverlayRenderer::DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const 
 }
 
 void OverlayRenderer::Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, const HighlightState& state,
-                             const PitchMask& flashMask, const Settings& cfg, const ThemeSprites* themeSprites)
+                             const PitchMask& flashMask, COLORREF flashCol, const Settings& cfg, const ThemeSprites* themeSprites)
 {
     if (!hdc || !geom.valid || !geom.supported || (!state.Any() && !flashMask.Any()))
     {
@@ -452,7 +471,7 @@ void OverlayRenderer::Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom,
                 const int modeIdx = modeForPitch(pitch);
                 if (!isBlack)
                 {
-                    if (useWhiteSprites) DrawWhiteKeySprite(hdc, geom, pitch, modeIdx, *themeSprites);
+                    if (useWhiteSprites) DrawWhiteKeySprite(hdc, geom, pitch, modeIdx, flashCol, *themeSprites);
                     else if (modeIdx < 3) DrawFlatKey(hdc, geom, pitch, modeIdx, cfg.usePianoKeyShape);
                 }
                 else

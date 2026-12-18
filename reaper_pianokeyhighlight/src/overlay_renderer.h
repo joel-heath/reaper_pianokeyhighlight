@@ -37,14 +37,15 @@ public:
     // Renders active key highlights onto `hdc`, strictly clipped to `updateRgn` (if non-null)
     // and the piano roll vertical bounds [rulerTopPx, pianoBottomPx].
     void Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, const HighlightState& state,
-                const PitchMask& flashMask, const Settings& cfg, const ThemeSprites* themeSprites);
+                const PitchMask& flashMask, COLORREF flashCol, const Settings& cfg, const ThemeSprites* themeSprites);
 
     void Cleanup();
 
 private:
     bool EnsureSwatches(HDC refDC, const Settings& cfg);
     bool EnsureKeyBuffer(HDC refDC, int minW, int minH);
-    void DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx, const ThemeSprites& sprites);
+    void DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx,
+                            COLORREF flashCol, const ThemeSprites& sprites);
     void DrawBlackKeySprite(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx, const ThemeSprites& sprites);
     void DrawFlatKey(HDC hdc, const PianoGeometry& geom, int pitch, int modeIdx, bool usePianoShape);
     static uint32_t PackPremulBGRA(COLORREF color, uint8_t alpha) noexcept;
