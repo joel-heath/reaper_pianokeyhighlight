@@ -63,8 +63,9 @@ struct PianoGeometry
     // Ultra-cheap scroll/size-only refresh (safe on WM_VSCROLL / WM_MOUSEWHEEL / WM_PAINT).
     void RefreshScrollFast(HWND editorHwnd, HWND midiviewHwnd, HWND pianoHwnd);
 
-    // One-shot pixel scan of the freshly painted piano pane to lock exact rulerTopPx & blackKeyRightX.
-    void ScanVisualMetricsFromDC(HDC hdc);
+    // One-shot pixel scan of the freshly painted piano pane to lock exact rulerTopPx & blackKey metrics.
+    // Only reads pixels strictly inside [validMinX, validMaxX) x [validMinY, validMaxY).
+    void ScanVisualMetricsFromDC(HDC hdc, int validMinX, int validMinY, int validMaxX, int validMaxY);
 
     // Returns vertical [yTop, yBottom] strip for a MIDI pitch (0..127) in client coordinates.
     bool GetPitchRowY(int pitch, int& outTop, int& outBottom) const noexcept;

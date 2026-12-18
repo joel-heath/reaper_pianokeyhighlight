@@ -208,11 +208,11 @@ bool ParseTakeVerticalChunk(void* take, int& outTopPitch, double& outPixelsPerPi
     return true;
 }
 
-int DetectRulerTopFromDC(HDC hdc, int w, int h)
+int DetectRulerTopFromDC(HDC hdc, int validMaxX, int h)
 {
-    if (!hdc || w < 24 || h < 100) return -1;
+    if (!hdc || validMaxX < 24 || h < 100) return -1;
 
-    const int xs[3] = { std::max(2, w - 4), std::max(2, w - 8), std::max(2, w - 16) };
+    const int xs[3] = { std::max(2, validMaxX - 4), std::max(2, validMaxX - 8), std::max(2, validMaxX - 16) };
     COLORREF hdr[3]{};
     for (int k = 0; k < 3; ++k)
     {
@@ -258,17 +258,42 @@ struct BlackKeyVisualMetrics
     int bottomOverhangPx = 0;
 };
 
-BlackKeyVisualMetrics DetectBlackKeyMetricsFromDC(HDC hdc, int w, int rulerTop, int pianoBottom, double rowH, double scrollY)
+bool IsDarkNeutral(COLORREF c)
+{
+    const int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
+    return std::max({ r, g, b }) <= 95 && (std::max({ r, g, b }) - std::min({ r, g, b })) <= 35;
+}
+
+bool IsBrightNeutral(COLORREF c)
+{
+    const int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
+    return std::min({ r, g, b }) >= 120 && (std::max({ r, g, b }) - std::min({ r, g, b })) <= 35;
+}
+
+BlackKeyVisualMetrics DetectBlackKeyMetricsFromDC(HDC hdc, int w, int rulerTop, int pianoBottom,
+                                                  int validMinX, int validMinY, int validMaxX, int validMaxY,
+                                                  double rowH, double scrollY)
 {
     BlackKeyVisualMetrics out{};
     if (!hdc || w < 24 || rowH < 3.0) return out;
+    if (validMinX > w / 4 || validMaxX < (w * 3) / 4) return out;
 
-    const int sampleLeftX = std::max(2, w / 8);
-    const int sampleRightX = std::max(sampleLeftX + 6, w - 4);
-    const int maxOverhang = std::min(5, std::max(0, static_cast<int>(std::floor(rowH * 0.4))));
+    const int sampleLeftX = std::clamp(w / 8, validMinX + 2, std::max(validMinX + 2, validMaxX - 10));
+    const int sampleRightX = std::min(w - 6, validMaxX - 4);
+    if (sampleRightX <= sampleLeftX + 8) return out;
 
-    // Find a visible black key row well inside the piano roll area
-    for (int pitch = 126; pitch >= 1; --pitch)
+    const int maxOverhang = std::min(4, std::max(0, static_cast<int>(std::floor(rowH * 0.35))));
+    const int scanLoY = std::max(rulerTop + 6, validMinY + 6);
+    const int scanHiY = std::min(pianoBottom - 6, validMaxY - 6);
+    if (scanHiY <= scanLoY) return out;
+
+    int foundCount = 0;
+    int rightXs[3]{};
+    int topOvers[3]{};
+    int botOvers[3]{};
+
+    // Sample up to 3 pristine dark black keys bordered by bright neutral white keys on right, above, and below
+    for (int pitch = 126; pitch >= 1 && foundCount < 3; --pitch)
     {
         if (!PianoGeometry::IsBlackKey(pitch)) continue;
 
@@ -277,14 +302,31 @@ BlackKeyVisualMetrics DetectBlackKeyMetricsFromDC(HDC hdc, int w, int rulerTop, 
         const int rowTop = static_cast<int>(std::floor(yTopF + 0.5));
         const int rowBot = static_cast<int>(std::floor(yBotF + 0.5));
         const int yMid = static_cast<int>(std::floor((yTopF + yBotF) * 0.5));
-        if (yMid < rulerTop + 8 || yMid > pianoBottom - 8) continue;
+        const int whiteAboveY = rowTop - std::max(4, static_cast<int>(rowH * 0.55));
+        const int whiteBelowY = rowBot + std::max(4, static_cast<int>(rowH * 0.55));
+
+        if (whiteAboveY < scanLoY || whiteBelowY > scanHiY) continue;
 
         const COLORREF leftCol = GetPixel(hdc, sampleLeftX, yMid);
         const COLORREF rightCol = GetPixel(hdc, sampleRightX, yMid);
-        if (leftCol == CLR_INVALID || rightCol == CLR_INVALID) continue;
-        if (ColorManhattanDist(leftCol, rightCol) < 40) continue;
+        const COLORREF whiteAboveCol = GetPixel(hdc, sampleLeftX, whiteAboveY);
+        const COLORREF whiteBelowCol = GetPixel(hdc, sampleLeftX, whiteBelowY);
+        if (leftCol == CLR_INVALID || rightCol == CLR_INVALID ||
+            whiteAboveCol == CLR_INVALID || whiteBelowCol == CLR_INVALID)
+        {
+            continue;
+        }
+
+        // Strict sanity check: black key is dark neutral, surrounding white keys are bright neutral
+        // (eliminates any chance of reading uninitialized black buffer pixels or highlighted/hovered keys)
+        if (!IsDarkNeutral(leftCol) || !IsBrightNeutral(rightCol) ||
+            !IsBrightNeutral(whiteAboveCol) || !IsBrightNeutral(whiteBelowCol))
+        {
+            continue;
+        }
 
         // Scan leftward from rightCol until pixels match leftCol (black key right border)
+        int edgeX = -1;
         for (int x = sampleRightX - 2; x > sampleLeftX + 4; --x)
         {
             const COLORREF c = GetPixel(hdc, x, yMid);
@@ -302,62 +344,72 @@ BlackKeyVisualMetrics DetectBlackKeyMetricsFromDC(HDC hdc, int w, int rulerTop, 
                 }
                 if (hits >= 3)
                 {
-                    const int edgeX = x + 1;
-                    if (edgeX >= (w * 35) / 100 && edgeX <= (w * 85) / 100)
+                    const int cand = x + 1;
+                    if (cand >= (w * 35) / 100 && cand <= (w * 85) / 100)
                     {
-                        out.rightX = edgeX;
+                        edgeX = cand;
                         break;
                     }
                 }
             }
         }
+        if (edgeX <= 0) continue;
 
-        if (out.rightX > 0)
+        // Measure exact bottom overhang (black-key pixels extending below rowBot into white notch below)
+        int botOver = 0;
+        for (int dy = 0; dy < maxOverhang; ++dy)
         {
-            // Sample the white-key notch color well inside the white key below this black key
-            const int whiteBelowY = std::min(pianoBottom - 2, rowBot + std::max(3, static_cast<int>(rowH * 0.6)));
-            const COLORREF whiteNotchCol = GetPixel(hdc, sampleLeftX, whiteBelowY);
-            const COLORREF whiteRef = (whiteNotchCol != CLR_INVALID && ColorManhattanDist(leftCol, whiteNotchCol) >= 40)
-                ? whiteNotchCol : rightCol;
-
-            // Measure exact bottom overhang (e.g. 2px black key shadow/bevel in Reapertips)
-            int botOver = 0;
-            for (int dy = 0; dy < maxOverhang; ++dy)
+            const int py = rowBot + dy;
+            if (py >= scanHiY) break;
+            const COLORREF c = GetPixel(hdc, sampleLeftX, py);
+            if (c != CLR_INVALID && ColorManhattanDist(c, leftCol) < ColorManhattanDist(c, whiteBelowCol))
             {
-                const int py = rowBot + dy;
-                if (py >= pianoBottom) break;
-                const COLORREF c = GetPixel(hdc, sampleLeftX, py);
-                if (c != CLR_INVALID && ColorManhattanDist(c, leftCol) < ColorManhattanDist(c, whiteRef))
-                {
-                    ++botOver;
-                }
-                else
-                {
-                    break;
-                }
+                ++botOver;
             }
-
-            // Measure exact top overhang (usually 0px)
-            int topOver = 0;
-            for (int dy = 1; dy <= maxOverhang; ++dy)
+            else
             {
-                const int py = rowTop - dy;
-                if (py < rulerTop) break;
-                const COLORREF c = GetPixel(hdc, sampleLeftX, py);
-                if (c != CLR_INVALID && ColorManhattanDist(c, leftCol) < ColorManhattanDist(c, whiteRef))
-                {
-                    ++topOver;
-                }
-                else
-                {
-                    break;
-                }
+                break;
             }
-
-            out.topOverhangPx = topOver;
-            out.bottomOverhangPx = botOver;
-            return out;
         }
+
+        // Measure exact top overhang (usually 0px)
+        int topOver = 0;
+        for (int dy = 1; dy <= maxOverhang; ++dy)
+        {
+            const int py = rowTop - dy;
+            if (py < scanLoY) break;
+            const COLORREF c = GetPixel(hdc, sampleLeftX, py);
+            if (c != CLR_INVALID && ColorManhattanDist(c, leftCol) < ColorManhattanDist(c, whiteAboveCol))
+            {
+                ++topOver;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        rightXs[foundCount] = edgeX;
+        topOvers[foundCount] = topOver;
+        botOvers[foundCount] = botOver;
+        ++foundCount;
+    }
+
+    if (foundCount == 0) return out;
+    if (foundCount == 3)
+    {
+        std::sort(rightXs, rightXs + 3);
+        std::sort(topOvers, topOvers + 3);
+        std::sort(botOvers, botOvers + 3);
+        out.rightX = rightXs[1];
+        out.topOverhangPx = topOvers[1];
+        out.bottomOverhangPx = botOvers[1];
+    }
+    else
+    {
+        out.rightX = rightXs[0];
+        out.topOverhangPx = topOvers[0];
+        out.bottomOverhangPx = botOvers[0];
     }
     return out;
 }
@@ -562,41 +614,57 @@ void PianoGeometry::RefreshScrollFast(HWND editorHwnd, HWND midiviewHwnd, HWND p
     }
 }
 
-void PianoGeometry::ScanVisualMetricsFromDC(HDC hdc)
+void PianoGeometry::ScanVisualMetricsFromDC(HDC hdc, int validMinX, int validMinY, int validMaxX, int validMaxY)
 {
     if (!needsVisualScan || !hdc || !valid)
     {
         return;
     }
 
-    const int detectedRuler = DetectRulerTopFromDC(hdc, clientWidth, clientHeight);
-    if (detectedRuler > 0 && detectedRuler < clientHeight - 20)
+    const int clampedMinX = std::clamp(validMinX, 0, clientWidth);
+    const int clampedMaxX = std::clamp(validMaxX, clampedMinX, clientWidth);
+    const int clampedMinY = std::clamp(validMinY, 0, clientHeight);
+    const int clampedMaxY = std::clamp(validMaxY, clampedMinY, clientHeight);
+
+    if (clampedMinY <= 6 && clampedMaxY >= std::min(clientHeight, 120) && clampedMaxX >= clientWidth - 16)
     {
-        rulerTopPx = detectedRuler;
-        if (scrollInfoOk && lastScrollInfo.nPage > 0 && scrollUnitsPerRow > 0.0)
+        const int detectedRuler = DetectRulerTopFromDC(hdc, clampedMaxX, clampedMaxY);
+        if (detectedRuler > 0 && detectedRuler < clientHeight - 20)
         {
-            const double visibleRows = static_cast<double>(lastScrollInfo.nPage) / scrollUnitsPerRow;
-            const int visiblePianoH = static_cast<int>(std::ceil(visibleRows * rowHeightPx));
-            const int maxBeforeCC = (vellaneTotalPx > 0)
-                ? std::max(rulerTopPx, clientHeight - vellaneTotalPx)
-                : clientHeight;
-            pianoBottomPx = std::min({ clientHeight, maxBeforeCC, rulerTopPx + visiblePianoH + static_cast<int>(std::ceil(rowHeightPx)) });
+            rulerTopPx = detectedRuler;
+            if (scrollInfoOk && lastScrollInfo.nPage > 0 && scrollUnitsPerRow > 0.0)
+            {
+                const double visibleRows = static_cast<double>(lastScrollInfo.nPage) / scrollUnitsPerRow;
+                const int visiblePianoH = static_cast<int>(std::ceil(visibleRows * rowHeightPx));
+                const int maxBeforeCC = (vellaneTotalPx > 0)
+                    ? std::max(rulerTopPx, clientHeight - vellaneTotalPx)
+                    : clientHeight;
+                pianoBottomPx = std::min({ clientHeight, maxBeforeCC, rulerTopPx + visiblePianoH + static_cast<int>(std::ceil(rowHeightPx)) });
+            }
         }
     }
 
+    bool gotKeyMetrics = isNamedNotes;
     if (!isNamedNotes)
     {
-        const BlackKeyVisualMetrics bk = DetectBlackKeyMetricsFromDC(hdc, clientWidth, rulerTopPx, pianoBottomPx, rowHeightPx, scrollOffsetPx);
+        const BlackKeyVisualMetrics bk = DetectBlackKeyMetricsFromDC(
+            hdc, clientWidth, rulerTopPx, pianoBottomPx,
+            clampedMinX, clampedMinY, clampedMaxX, clampedMaxY,
+            rowHeightPx, scrollOffsetPx);
         if (bk.rightX > 0)
         {
             blackKeyRightX = bk.rightX;
             blackKeyTopOverhangPx = bk.topOverhangPx;
             blackKeyBottomOverhangPx = bk.bottomOverhangPx;
+            gotKeyMetrics = true;
         }
     }
 
-    lastScannedRowHeight = rowHeightPx;
-    needsVisualScan = false;
+    if (gotKeyMetrics)
+    {
+        lastScannedRowHeight = rowHeightPx;
+        needsVisualScan = false;
+    }
 }
 
 bool PianoGeometry::GetPitchRowY(int pitch, int& outTop, int& outBottom) const noexcept

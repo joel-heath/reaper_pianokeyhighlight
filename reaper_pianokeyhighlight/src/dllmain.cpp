@@ -79,6 +79,7 @@ struct EditorContext
     uint64_t paintCount = 0;
     uint64_t transitionRepaints = 0;
     uint64_t bitBltComposited = 0;
+    RECT lastBlitRect{};
     bool compositedThisPaint = false;
 };
 
@@ -395,27 +396,32 @@ BOOL HandleHookedBitBlt(size_t slotIdx, HDC hdcDest, int x, int y, int cx, int c
                 //    at exact client coordinates (never mutating REAPER's own hdcSrc LICE bitmap!)
                 ::BitBlt(frameDC, x, y, cx, cy, hdcSrc, xSrc, ySrc, SRCCOPY);
 
-                // 2. One-shot unobstructed visual scan (rulerTopPx, blackKeyRightX, blackKeyOverhang)
-                if (ctx->geom.needsVisualScan &&
-                    y <= 10 && (y + cy) >= std::min(120, ctx->geom.clientHeight) &&
-                    (x + cx) >= ctx->geom.clientWidth - 4)
+                // 2. One-shot unobstructed visual scan strictly within the blitted [x,y,x+cx,y+cy) rect
+                ctx->lastBlitRect = RECT{ x, y, x + cx, y + cy };
+                if (ctx->geom.needsVisualScan && cx >= 48 && cy >= 64)
                 {
-                    ctx->geom.ScanVisualMetricsFromDC(frameDC);
+                    ctx->geom.ScanVisualMetricsFromDC(frameDC, x, y, x + cx, y + cy);
                 }
 
-                // 3. Detect any flat midi_noteon_flash keys & composite 3D sprites completely OFF-SCREEN
+                // 3. Detect any flat midi_noteon_flash & native hover keys, then composite 3D sprites OFF-SCREEN
                 HRGN blitRgn = CreateRectRgn(x, y, x + cx, y + cy);
                 const COLORREF flashCol = QueryThemeFlashColor();
                 PitchMask flashMask{};
-                if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
-                    (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
+                PitchMask hoverMask{};
+                const bool hasSprites = g_settings.useThemeSprites &&
+                    (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites());
+                if (hasSprites && (g_settings.replaceClickFlash || g_settings.recolorHoverKey))
                 {
-                    flashMask = g_renderer.DetectNativeFlashKeys(frameDC, blitRgn, ctx->geom, flashCol);
+                    g_renderer.DetectNativeKeys(frameDC, blitRgn, ctx->geom,
+                                                flashCol, g_settings.replaceClickFlash,
+                                                &g_themeSprites, g_settings.recolorHoverKey,
+                                                flashMask, hoverMask);
                 }
 
-                if (ctx->activeState.Any() || flashMask.Any())
+                if (ctx->activeState.Any() || flashMask.Any() || hoverMask.Any())
                 {
-                    g_renderer.Render(frameDC, blitRgn, ctx->geom, ctx->activeState, flashMask, flashCol, g_settings, &g_themeSprites);
+                    g_renderer.Render(frameDC, blitRgn, ctx->geom, ctx->activeState,
+                                      flashMask, hoverMask, flashCol, g_settings, &g_themeSprites);
                 }
 
                 if (blitRgn) DeleteObject(blitRgn);
@@ -552,7 +558,8 @@ void RefreshThemeSpritesIfNeeded(int dpi)
                                        g_settings.playbackColor,
                                        g_settings.scrubColor,
                                        g_settings.selectionColor,
-                                       QueryThemeFlashColor());
+                                       g_settings.clickColor,
+                                       g_settings.hoverColor);
 }
 
 void ForceRepaintAllPianos()
@@ -735,12 +742,11 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
                 {
                     if (ctx->geom.needsVisualScan && ctx->geom.valid)
                     {
-                        RECT box{};
-                        if (rgnType == ERROR || !updateRgn || GetRgnBox(updateRgn, &box) == 0 ||
-                            (box.top <= 10 && box.bottom >= std::min(120, ctx->geom.clientHeight) &&
-                             box.right >= ctx->geom.clientWidth - 4))
+                        RECT box{ 0, 0, ctx->geom.clientWidth, ctx->geom.clientHeight };
+                        if (rgnType != ERROR && updateRgn) GetRgnBox(updateRgn, &box);
+                        if ((box.right - box.left) >= 48 && (box.bottom - box.top) >= 64)
                         {
-                            ctx->geom.ScanVisualMetricsFromDC(hdc);
+                            ctx->geom.ScanVisualMetricsFromDC(hdc, box.left, box.top, box.right, box.bottom);
                         }
                     }
 
@@ -749,14 +755,20 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
                         HRGN clipRgn = (rgnType != ERROR) ? updateRgn : nullptr;
                         const COLORREF flashCol = QueryThemeFlashColor();
                         PitchMask flashMask{};
-                        if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
-                            (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
+                        PitchMask hoverMask{};
+                        const bool hasSprites = g_settings.useThemeSprites &&
+                            (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites());
+                        if (hasSprites && (g_settings.replaceClickFlash || g_settings.recolorHoverKey))
                         {
-                            flashMask = g_renderer.DetectNativeFlashKeys(hdc, clipRgn, ctx->geom, flashCol);
+                            g_renderer.DetectNativeKeys(hdc, clipRgn, ctx->geom,
+                                                        flashCol, g_settings.replaceClickFlash,
+                                                        &g_themeSprites, g_settings.recolorHoverKey,
+                                                        flashMask, hoverMask);
                         }
-                        if (ctx->activeState.Any() || flashMask.Any())
+                        if (ctx->activeState.Any() || flashMask.Any() || hoverMask.Any())
                         {
-                            g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, flashMask, flashCol, g_settings, &g_themeSprites);
+                            g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState,
+                                              flashMask, hoverMask, flashCol, g_settings, &g_themeSprites);
                         }
                     }
 
@@ -997,6 +1009,12 @@ void OnReaperTimer()
             EnsureEditorSubclassed(it->first);
             ctx.geom.Refresh(ctx.editorHwnd, ctx.midiviewHwnd, ctx.pianoHwnd, false);
             if (ctx.geom.dpi > 0) activeDpi = ctx.geom.dpi;
+            // If visual metrics haven't locked yet (e.g. editor opened partially offscreen), nudge a full repaint
+            if (ctx.geom.needsVisualScan && ctx.geom.valid && ctx.pianoHwnd && IsWindowVisible(ctx.pianoHwnd) &&
+                (g_housekeepingCounter % 6u) == 0u)
+            {
+                InvalidateRect(ctx.pianoHwnd, nullptr, FALSE);
+            }
             ++it;
         }
     }
@@ -1097,7 +1115,7 @@ void DumpDiagnosticsToConsole()
             "    rulerTop=%d pianoBottom=%d blackKeyRightX=%d bkOverhang=(%d,%d) rowHeight=%.3f scrollY=%.2f\n"
             "    SB_VERT: ok=%d unitsPerRow=%.2f nMin=%d nMax=%d nPage=%u nPos=%d\n"
             "    CFGEDITVIEW: ok=%d topPitch=%d pxPerPitch=%.2f vellaneSum=%d raw='%s'\n"
-            "    paints=%llu bitBltAtomic=%llu transitionRepaints=%llu activeMask(play=%016llX:%016llX sel=%016llX:%016llX scrub=%016llX:%016llX)\n",
+            "    paints=%llu bitBltAtomic=%llu lastBlit=(%ld,%ld,%ld,%ld) needsScan=%d transitionRepaints=%llu activeMask(play=%016llX:%016llX sel=%016llX:%016llX scrub=%016llX:%016llX)\n",
             idx++,
             ctx->editorHwnd, ctx->midiviewHwnd, ctx->pianoHwnd,
             (ctx->pianoHwnd && IsWindowVisible(ctx->pianoHwnd)) ? 1 : 0,
@@ -1110,6 +1128,8 @@ void DumpDiagnosticsToConsole()
             g.lastCfgLine.c_str(),
             static_cast<unsigned long long>(ctx->paintCount),
             static_cast<unsigned long long>(ctx->bitBltComposited),
+            ctx->lastBlitRect.left, ctx->lastBlitRect.top, ctx->lastBlitRect.right, ctx->lastBlitRect.bottom,
+            g.needsVisualScan ? 1 : 0,
             static_cast<unsigned long long>(ctx->transitionRepaints),
             static_cast<unsigned long long>(ctx->activeState.playback.hi),
             static_cast<unsigned long long>(ctx->activeState.playback.lo),

@@ -94,10 +94,13 @@ void LoadSettings()
     g_settings.useThemeSprites = ReadBoolExt("use_theme_sprites", true);
     g_settings.useNativePlaybackColor = ReadBoolExt("use_native_playback_color", true);
     g_settings.replaceClickFlash = ReadBoolExt("replace_click_flash", true);
+    g_settings.recolorHoverKey = ReadBoolExt("recolor_hover_key", false);
 
     g_settings.playbackColor = ReadColorExt("playback_color", RGB(56, 189, 248));
     g_settings.selectionColor = ReadColorExt("selection_color", RGB(250, 204, 21));
     g_settings.scrubColor = ReadColorExt("scrub_color", RGB(74, 222, 128));
+    g_settings.clickColor = ReadColorExt("click_color", RGB(254, 193, 58));
+    g_settings.hoverColor = ReadColorExt("hover_color", RGB(168, 85, 247));
 
     g_settings.playbackAlpha = static_cast<uint8_t>(ReadIntExt("playback_alpha", 135, 16, 245));
     g_settings.selectionAlpha = static_cast<uint8_t>(ReadIntExt("selection_alpha", 115, 16, 245));
@@ -118,10 +121,13 @@ void SaveSettings()
     WriteBoolExt("use_theme_sprites", g_settings.useThemeSprites);
     WriteBoolExt("use_native_playback_color", g_settings.useNativePlaybackColor);
     WriteBoolExt("replace_click_flash", g_settings.replaceClickFlash);
+    WriteBoolExt("recolor_hover_key", g_settings.recolorHoverKey);
 
     WriteColorExt("playback_color", g_settings.playbackColor);
     WriteColorExt("selection_color", g_settings.selectionColor);
     WriteColorExt("scrub_color", g_settings.scrubColor);
+    WriteColorExt("click_color", g_settings.clickColor);
+    WriteColorExt("hover_color", g_settings.hoverColor);
 
     WriteIntExt("playback_alpha", g_settings.playbackAlpha);
     WriteIntExt("selection_alpha", g_settings.selectionAlpha);
@@ -146,10 +152,13 @@ enum ControlId : int
     IDC_CHK_THEME_SPRITES,
     IDC_CHK_NATIVE_PLAYBACK_COLOR,
     IDC_CHK_REPLACE_CLICK_FLASH,
+    IDC_CHK_RECOLOR_HOVER,
 
     IDC_BTN_COL_PLAYBACK,
     IDC_BTN_COL_SELECTION,
     IDC_BTN_COL_SCRUB,
+    IDC_BTN_COL_CLICK,
+    IDC_BTN_COL_HOVER,
 
     IDC_SLD_ALPHA_PLAYBACK,
     IDC_LBL_ALPHA_PLAYBACK,
@@ -206,6 +215,7 @@ void SyncControlsFromSettings(HWND hwnd)
     CheckDlgButton(hwnd, IDC_CHK_THEME_SPRITES, g_settings.useThemeSprites ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd, IDC_CHK_NATIVE_PLAYBACK_COLOR, g_settings.useNativePlaybackColor ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd, IDC_CHK_REPLACE_CLICK_FLASH, g_settings.replaceClickFlash ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_RECOLOR_HOVER, g_settings.recolorHoverKey ? BST_CHECKED : BST_UNCHECKED);
 
     SendDlgItemMessageW(hwnd, IDC_SLD_ALPHA_PLAYBACK, TBM_SETPOS, TRUE, g_settings.playbackAlpha);
     SendDlgItemMessageW(hwnd, IDC_SLD_ALPHA_SELECTION, TBM_SETPOS, TRUE, g_settings.selectionAlpha);
@@ -296,11 +306,15 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         addCtrl(L"BUTTON", L"Use full L/T piano-key geometry (unchecked = row strips)", BS_AUTOCHECKBOX, 14, y, 350, 22, IDC_CHK_PIANO_SHAPE); y += 24;
         addCtrl(L"BUTTON", L"Use native theme piano key sprites (3D bevels & highlights)", BS_AUTOCHECKBOX, 14, y, 355, 22, IDC_CHK_THEME_SPRITES); y += 24;
         addCtrl(L"BUTTON", L"Keep untouched theme color for playback (unchecked = tint)", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_NATIVE_PLAYBACK_COLOR); y += 24;
-        addCtrl(L"BUTTON", L"Replace REAPER's flat click/preview flash with 3D sprite", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_REPLACE_CLICK_FLASH); y += 30;
+        addCtrl(L"BUTTON", L"Replace REAPER's flat click/preview flash with 3D sprite", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_REPLACE_CLICK_FLASH); y += 24;
+        addCtrl(L"BUTTON", L"Custom color for mouse-hover key on MIDI roll", BS_AUTOCHECKBOX, 32, y, 340, 22, IDC_CHK_RECOLOR_HOVER); y += 30;
 
         addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 110, 26, IDC_BTN_COL_PLAYBACK);
         addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 132, y, 110, 26, IDC_BTN_COL_SELECTION);
         addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 250, y, 110, 26, IDC_BTN_COL_SCRUB);
+        y += 32;
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 14, y, 168, 26, IDC_BTN_COL_CLICK);
+        addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 192, y, 168, 26, IDC_BTN_COL_HOVER);
         y += 36;
 
         auto addSlider = [&](int lblId, int sldId, int minV, int maxV)
@@ -338,6 +352,16 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (dis->CtlID == IDC_BTN_COL_SCRUB)
         {
             DrawColorSwatch(dis, g_settings.scrubColor, L"Scrub");
+            return TRUE;
+        }
+        if (dis->CtlID == IDC_BTN_COL_CLICK)
+        {
+            DrawColorSwatch(dis, g_settings.clickColor, L"Click / Preview");
+            return TRUE;
+        }
+        if (dis->CtlID == IDC_BTN_COL_HOVER)
+        {
+            DrawColorSwatch(dis, g_settings.hoverColor, L"Mouse Hover");
             return TRUE;
         }
         break;
@@ -388,9 +412,16 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             g_settings.replaceClickFlash = (IsDlgButtonChecked(hwnd, id) == BST_CHECKED);
             NotifyChanged();
             return 0;
+        case IDC_CHK_RECOLOR_HOVER:
+            g_settings.recolorHoverKey = (IsDlgButtonChecked(hwnd, id) == BST_CHECKED);
+            NotifyChanged();
+            return 0;
         case IDC_BTN_COL_PLAYBACK:
             if (PickColor(hwnd, g_settings.playbackColor))
             {
+                // Automatically disable "untouched theme color" when user picks a custom playback color
+                g_settings.useNativePlaybackColor = false;
+                CheckDlgButton(hwnd, IDC_CHK_NATIVE_PLAYBACK_COLOR, BST_UNCHECKED);
                 InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
                 NotifyChanged();
             }
@@ -405,6 +436,24 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case IDC_BTN_COL_SCRUB:
             if (PickColor(hwnd, g_settings.scrubColor))
             {
+                InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
+                NotifyChanged();
+            }
+            return 0;
+        case IDC_BTN_COL_CLICK:
+            if (PickColor(hwnd, g_settings.clickColor))
+            {
+                g_settings.replaceClickFlash = true;
+                CheckDlgButton(hwnd, IDC_CHK_REPLACE_CLICK_FLASH, BST_CHECKED);
+                InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
+                NotifyChanged();
+            }
+            return 0;
+        case IDC_BTN_COL_HOVER:
+            if (PickColor(hwnd, g_settings.hoverColor))
+            {
+                g_settings.recolorHoverKey = true;
+                CheckDlgButton(hwnd, IDC_CHK_RECOLOR_HOVER, BST_CHECKED);
                 InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
                 NotifyChanged();
             }
@@ -493,7 +542,7 @@ void OpenSettingsWindow(HINSTANCE hInst, HWND parentHwnd, std::function<void()> 
         classRegistered = true;
     }
 
-    RECT rc{ 0, 0, 388, 548 };
+    RECT rc{ 0, 0, 388, 604 };
     AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOOLWINDOW);
 
     g_settingsHwnd = CreateWindowExW(

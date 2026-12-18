@@ -25,11 +25,14 @@ struct Settings
     bool useThemeSprites = true;         // true = render active theme's piano_*_key_sel.png sprites
     bool useNativePlaybackColor = true;  // true = untouched native theme sprite color for playback
     bool replaceClickFlash = true;       // true = replace REAPER's flat midi_noteon_flash with 3D theme sprite
+    bool recolorHoverKey = false;        // true = recolor REAPER's native mouse-hover key sprite
 
     // Colors stored as Win32 COLORREF (0x00BBGGRR)
     COLORREF playbackColor = RGB(56, 189, 248);   // Vibrant sky cyan-blue
     COLORREF selectionColor = RGB(250, 204, 21);  // Warm amber-gold
     COLORREF scrubColor = RGB(74, 222, 128);      // Crisp emerald green
+    COLORREF clickColor = RGB(254, 193, 58);      // Reapertips warm amber-orange
+    COLORREF hoverColor = RGB(168, 85, 247);      // Crisp violet (used when recolorHoverKey is enabled)
 
     // Alpha 0..255 (semi-transparent so native theme hover/click remains visible)
     uint8_t playbackAlpha = 135;

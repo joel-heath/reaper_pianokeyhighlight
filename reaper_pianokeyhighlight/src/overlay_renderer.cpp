@@ -252,7 +252,9 @@ void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int
     if (!sprSel.Valid()) return;
     const bool hasNorm = sprites.HasNormalWhiteSprite();
     const NineSliceSprite& sprNorm = sprites.WhiteNormal();
+    const NineSliceSprite& sprNativeSel = sprites.WhiteNativeSelected();
     const bool isFlashReplace = (modeIdx == 3);
+    const bool isHoverReplace = (modeIdx == 4);
     const int lumaFlash = (static_cast<int>(GetRValue(flashCol)) * 77 +
                            static_cast<int>(GetGValue(flashCol)) * 150 +
                            static_cast<int>(GetBValue(flashCol)) * 29) >> 8;
@@ -296,6 +298,19 @@ void OverlayRenderer::DrawWhiteKeySprite(HDC hdc, const PianoGeometry& geom, int
                     if (fy > 1 && fy < fullH - 1 && lumaFlash > 24 && lumaD + 6 < lumaFlash)
                     {
                         const int scale = std::clamp((lumaD * 256) / lumaFlash, 0, 256);
+                        outR = static_cast<uint8_t>((s.r * scale) >> 8);
+                        outG = static_cast<uint8_t>((s.g * scale) >> 8);
+                        outB = static_cast<uint8_t>((s.b * scale) >> 8);
+                    }
+                }
+                else if (isHoverReplace && sprNativeSel.Valid())
+                {
+                    // REAPER anti-aliases the "C5" label and black-key drop shadow over native piano_white_key_sel.
+                    const PixelBGRA ns = sprNativeSel.Sample9Slice(fx, fy, fullW, fullH);
+                    const int lumaN = (ns.r * 77 + ns.g * 150 + ns.b * 29) >> 8;
+                    if (fy > 1 && fy < fullH - 1 && lumaN > 24 && lumaD + 6 < lumaN)
+                    {
+                        const int scale = std::clamp((lumaD * 256) / lumaN, 0, 256);
                         outR = static_cast<uint8_t>((s.r * scale) >> 8);
                         outG = static_cast<uint8_t>((s.g * scale) >> 8);
                         outB = static_cast<uint8_t>((s.b * scale) >> 8);
@@ -413,19 +428,53 @@ void OverlayRenderer::DrawFlatKey(HDC hdc, const PianoGeometry& geom, int pitch,
     }
 }
 
-PitchMask OverlayRenderer::DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, COLORREF flashCol)
+void OverlayRenderer::DetectNativeKeys(HDC hdc, HRGN updateRgn, const PianoGeometry& geom,
+                                       COLORREF flashCol, bool detectFlash,
+                                       const ThemeSprites* themeSprites, bool detectHover,
+                                       PitchMask& outFlashMask, PitchMask& outHoverMask)
 {
-    PitchMask mask{};
-    if (!hdc || !geom.valid || !geom.supported || geom.isNamedNotes) return mask;
+    outFlashMask.Clear();
+    outHoverMask.Clear();
+    if (!hdc || !geom.valid || !geom.supported || geom.isNamedNotes) return;
+    if (!detectFlash && !detectHover) return;
 
     const int fr = static_cast<int>(GetRValue(flashCol));
     const int fg = static_cast<int>(GetGValue(flashCol));
     const int fb = static_cast<int>(GetBValue(flashCol));
-    // Require a colored flash (chroma >= 25) so neutral grays never false-trigger on white/black keys
-    if (std::max({ fr, fg, fb }) - std::min({ fr, fg, fb }) < 25) return mask;
+    const bool validFlashCol = detectFlash && (std::max({ fr, fg, fb }) - std::min({ fr, fg, fb }) >= 25);
+
+    bool validWhiteHover = false;
+    bool validBlackHover = false;
+    int wr = 0, wg = 0, wb = 0;
+    int br = 0, bg = 0, bb = 0;
+    if (detectHover && themeSprites)
+    {
+        if (themeSprites->HasWhiteSprites())
+        {
+            const auto& ws = themeSprites->WhiteNativeSelected();
+            const PixelBGRA p = ws.Sample9Slice(ws.width / 2, ws.height / 2, ws.width, ws.height);
+            if (std::max({ p.r, p.g, p.b }) - std::min({ p.r, p.g, p.b }) >= 35)
+            {
+                wr = p.r; wg = p.g; wb = p.b;
+                validWhiteHover = true;
+            }
+        }
+        if (themeSprites->HasBlackSprites())
+        {
+            const auto& bs = themeSprites->BlackNativeSelected();
+            const PixelBGRA p = bs.Sample9Slice(bs.width / 2, bs.height / 2, bs.width, bs.height);
+            if (std::max({ p.r, p.g, p.b }) - std::min({ p.r, p.g, p.b }) >= 35)
+            {
+                br = p.r; bg = p.g; bb = p.b;
+                validBlackHover = true;
+            }
+        }
+    }
+
+    if (!validFlashCol && !validWhiteHover && !validBlackHover) return;
 
     const int pianoH = geom.pianoBottomPx - geom.rulerTopPx;
-    if (pianoH <= 4 || geom.clientWidth < 16) return mask;
+    if (pianoH <= 4 || geom.clientWidth < 16) return;
 
     RECT updBox{ 0, geom.rulerTopPx, geom.clientWidth, geom.pianoBottomPx };
     if (updateRgn)
@@ -437,26 +486,27 @@ PitchMask OverlayRenderer::DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const 
             updBox.bottom = std::min(updBox.bottom, rbox.bottom);
         }
     }
-    if (updBox.bottom <= updBox.top) return mask;
+    if (updBox.bottom <= updBox.top) return;
 
     const int stripTop = updBox.top;
     const int stripH = updBox.bottom - stripTop;
-    if (stripH <= 0 || !EnsureKeyBuffer(hdc, 2, stripH)) return mask;
+    if (stripH <= 0 || !EnsureKeyBuffer(hdc, 2, stripH)) return;
 
     const int blackSampleX = std::clamp(geom.blackKeyRightX / 2, 1, std::max(1, geom.clientWidth - 2));
     const int whiteSampleX = std::clamp(geom.blackKeyRightX + std::max(6, (geom.clientWidth - geom.blackKeyRightX) / 3),
                                         1, std::max(1, geom.clientWidth - 2));
 
-    // Two tiny 1px-wide vertical blits (zero slow GetPixel kernel calls)
     BitBlt(m_keyDC, 0, 0, 1, stripH, hdc, blackSampleX, stripTop, SRCCOPY);
     BitBlt(m_keyDC, 1, 0, 1, stripH, hdc, whiteSampleX, stripTop, SRCCOPY);
 
-    auto matchesFlash = [&](const PixelBGRA& px) -> bool
+    auto matchesColor = [](const PixelBGRA& px, int tr, int tg, int tb, int maxDist) -> bool
     {
-        const int dist = std::abs(static_cast<int>(px.r) - fr) +
-                         std::abs(static_cast<int>(px.g) - fg) +
-                         std::abs(static_cast<int>(px.b) - fb);
-        return dist <= 24;
+        const int chroma = std::max({ px.r, px.g, px.b }) - std::min({ px.r, px.g, px.b });
+        if (chroma < 25) return false;
+        const int dist = std::abs(static_cast<int>(px.r) - tr) +
+                         std::abs(static_cast<int>(px.g) - tg) +
+                         std::abs(static_cast<int>(px.b) - tb);
+        return dist <= maxDist;
     };
 
     for (int pitch = 0; pitch <= 127; ++pitch)
@@ -468,7 +518,8 @@ PitchMask OverlayRenderer::DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const 
             const int yMid = (rowTop + rowBot) / 2;
             if (yMid < stripTop || yMid >= stripTop + stripH) continue;
             const PixelBGRA px = m_keyPixels[static_cast<size_t>(yMid - stripTop) * static_cast<size_t>(m_keyBufW) + 0];
-            if (matchesFlash(px)) mask.Set(pitch);
+            if (validFlashCol && matchesColor(px, fr, fg, fb, 24)) outFlashMask.Set(pitch);
+            else if (validBlackHover && matchesColor(px, br, bg, bb, 70)) outHoverMask.Set(pitch);
         }
         else
         {
@@ -478,17 +529,17 @@ PitchMask OverlayRenderer::DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const 
             const int yMid = (fullRc.top + fullRc.bottom) / 2;
             if (yMid < stripTop || yMid >= stripTop + stripH) continue;
             const PixelBGRA px = m_keyPixels[static_cast<size_t>(yMid - stripTop) * static_cast<size_t>(m_keyBufW) + 1];
-            if (matchesFlash(px)) mask.Set(pitch);
+            if (validFlashCol && matchesColor(px, fr, fg, fb, 24)) outFlashMask.Set(pitch);
+            else if (validWhiteHover && matchesColor(px, wr, wg, wb, 85)) outHoverMask.Set(pitch);
         }
     }
-
-    return mask;
 }
 
 void OverlayRenderer::Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, const HighlightState& state,
-                             const PitchMask& flashMask, COLORREF flashCol, const Settings& cfg, const ThemeSprites* themeSprites)
+                             const PitchMask& flashMask, const PitchMask& hoverMask, COLORREF flashCol,
+                             const Settings& cfg, const ThemeSprites* themeSprites)
 {
-    if (!hdc || !geom.valid || !geom.supported || (!state.Any() && !flashMask.Any()))
+    if (!hdc || !geom.valid || !geom.supported || (!state.Any() && !flashMask.Any() && !hoverMask.Any()))
     {
         return;
     }
@@ -505,22 +556,23 @@ void OverlayRenderer::Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom,
 
     const int saved = SaveDC(hdc);
 
-    // Clip to exact update region so partial native paints (e.g., key hover) never double-blend untouched keys
+    // Clip to exact update region so partial native paints never double-blend untouched keys
     if (updateRgn)
     {
         SelectClipRgn(hdc, updateRgn);
     }
     IntersectClipRect(hdc, 0, geom.rulerTopPx, geom.clientWidth, geom.pianoBottomPx);
 
-    const PitchMask combined = flashMask | state.playback | state.scrub | state.selection;
+    const PitchMask combined = flashMask | state.playback | state.selection | state.scrub | hoverMask;
 
     auto modeForPitch = [&](int pitch) -> int
     {
-        // Priority: Click/Preview Flash (3) > Playback (0) > Scrub (1) > Selection (2)
+        // Priority: Click/Preview Flash (3) > Playback (0) > Selection (2) > Scrub/Cursor (1) > Mouse Hover (4)
         if (flashMask.Test(pitch)) return 3;
         if (state.playback.Test(pitch)) return 0;
+        if (state.selection.Test(pitch)) return 2;
         if (state.scrub.Test(pitch)) return 1;
-        return 2;
+        return 4;
     };
 
     // Pass 1: White keys, Pass 2: Black keys on top

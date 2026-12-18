@@ -33,14 +33,19 @@ public:
     // Ensures an offscreen full-frame 32-bit DIB DC of at least (minW x minH) for atomic BitBlt compositing.
     HDC EnsureFrameBuffer(HDC refDC, int minW, int minH);
 
-    // Scans two 1px columns of the freshly painted piano pane to find any keys REAPER just filled
-    // with its flat solid `midi_noteon_flash` color (mouse click, glissando, or note-edit preview).
-    PitchMask DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, COLORREF flashCol);
+    // Scans two 1px columns of the freshly painted piano pane to detect:
+    //  - outFlashMask: keys REAPER just filled with its flat solid `midi_noteon_flash` color
+    //  - outHoverMask: keys REAPER just painted with its native selected/hover theme sprite
+    void DetectNativeKeys(HDC hdc, HRGN updateRgn, const PianoGeometry& geom,
+                          COLORREF flashCol, bool detectFlash,
+                          const ThemeSprites* themeSprites, bool detectHover,
+                          PitchMask& outFlashMask, PitchMask& outHoverMask);
 
     // Renders active key highlights onto `hdc`, strictly clipped to `updateRgn` (if non-null)
     // and the piano roll vertical bounds [rulerTopPx, pianoBottomPx].
     void Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, const HighlightState& state,
-                const PitchMask& flashMask, COLORREF flashCol, const Settings& cfg, const ThemeSprites* themeSprites);
+                const PitchMask& flashMask, const PitchMask& hoverMask, COLORREF flashCol,
+                const Settings& cfg, const ThemeSprites* themeSprites);
 
     void Cleanup();
 
