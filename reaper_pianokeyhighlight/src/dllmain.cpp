@@ -309,6 +309,19 @@ void EvaluateAllEditors(bool immediateRedraw)
     }
 }
 
+COLORREF QueryThemeFlashColor()
+{
+    if (g_api.GetThemeColor)
+    {
+        const int col = g_api.GetThemeColor("midi_noteon_flash", 0);
+        if (col >= 0)
+        {
+            return static_cast<COLORREF>(col & 0x00FFFFFFu);
+        }
+    }
+    return RGB(254, 193, 58);
+}
+
 void RefreshThemeSpritesIfNeeded(int dpi)
 {
     if (!g_settings.useThemeSprites) return;
@@ -318,7 +331,8 @@ void RefreshThemeSpritesIfNeeded(int dpi)
     g_themeSprites.EnsureColorVariants(g_settings.useNativePlaybackColor,
                                        g_settings.playbackColor,
                                        g_settings.scrubColor,
-                                       g_settings.selectionColor);
+                                       g_settings.selectionColor,
+                                       QueryThemeFlashColor());
 }
 
 void ForceRepaintAllPianos()
@@ -505,10 +519,19 @@ LRESULT CALLBACK PianoSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
                     }
                 }
 
-                if (ctx->activeState.Any() && ctx->geom.valid && ctx->geom.supported)
+                if (ctx->geom.valid && ctx->geom.supported)
                 {
                     HRGN clipRgn = (rgnType != ERROR) ? updateRgn : nullptr;
-                    g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, g_settings, &g_themeSprites);
+                    PitchMask flashMask{};
+                    if (g_settings.replaceClickFlash && g_settings.useThemeSprites &&
+                        (g_themeSprites.HasWhiteSprites() || g_themeSprites.HasBlackSprites()))
+                    {
+                        flashMask = g_renderer.DetectNativeFlashKeys(hdc, clipRgn, ctx->geom, QueryThemeFlashColor());
+                    }
+                    if (ctx->activeState.Any() || flashMask.Any())
+                    {
+                        g_renderer.Render(hdc, clipRgn, ctx->geom, ctx->activeState, flashMask, g_settings, &g_themeSprites);
+                    }
                 }
 
                 ReleaseDC(hwnd, hdc);

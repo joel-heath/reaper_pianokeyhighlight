@@ -53,6 +53,7 @@ bool ReaperApi::Load(reaper_plugin_info_t* rec)
     LoadFunc(rec, CoolSB_GetScrollInfo, "CoolSB_GetScrollInfo");
     LoadFunc(rec, GetToggleCommandStateEx, "GetToggleCommandStateEx");
     LoadFunc(rec, GetLastColorThemeFile, "GetLastColorThemeFile");
+    LoadFunc(rec, GetThemeColor, "GetThemeColor");
     LoadFunc(rec, GetResourcePath, "GetResourcePath");
     LoadFunc(rec, GetExtState, "GetExtState");
     LoadFunc(rec, SetExtState, "SetExtState");

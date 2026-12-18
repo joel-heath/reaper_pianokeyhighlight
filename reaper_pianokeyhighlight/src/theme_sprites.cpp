@@ -895,13 +895,14 @@ bool ThemeSprites::EnsureLoaded(const char* themeFilePathUtf8, const char* resou
     return HasWhiteSprites() || HasBlackSprites();
 }
 
-void ThemeSprites::EnsureColorVariants(bool useNativePlayback, COLORREF playCol, COLORREF scrubCol, COLORREF selCol)
+void ThemeSprites::EnsureColorVariants(bool useNativePlayback, COLORREF playCol, COLORREF scrubCol, COLORREF selCol, COLORREF flashCol)
 {
     if (m_variantsReady &&
         m_cachedNativePlay == useNativePlayback &&
         m_cachedPlayCol == playCol &&
         m_cachedScrubCol == scrubCol &&
-        m_cachedSelCol == selCol)
+        m_cachedSelCol == selCol &&
+        m_cachedFlashCol == flashCol)
     {
         return;
     }
@@ -910,18 +911,21 @@ void ThemeSprites::EnsureColorVariants(bool useNativePlayback, COLORREF playCol,
     m_cachedPlayCol = playCol;
     m_cachedScrubCol = scrubCol;
     m_cachedSelCol = selCol;
+    m_cachedFlashCol = flashCol;
 
     if (m_whiteKeySel.Valid())
     {
         m_whiteVariants[0] = useNativePlayback ? m_whiteKeySel : MakeHueShifted(m_whiteKeySel, playCol);
         m_whiteVariants[1] = MakeHueShifted(m_whiteKeySel, scrubCol);
         m_whiteVariants[2] = MakeHueShifted(m_whiteKeySel, selCol);
+        m_whiteVariants[3] = MakeHueShifted(m_whiteKeySel, flashCol);
     }
     if (m_blackKeySel.Valid())
     {
         m_blackVariants[0] = useNativePlayback ? m_blackKeySel : MakeHueShifted(m_blackKeySel, playCol);
         m_blackVariants[1] = MakeHueShifted(m_blackKeySel, scrubCol);
         m_blackVariants[2] = MakeHueShifted(m_blackKeySel, selCol);
+        m_blackVariants[3] = MakeHueShifted(m_blackKeySel, flashCol);
     }
 
     m_variantsReady = true;
@@ -935,7 +939,7 @@ void ThemeSprites::Clear()
     m_whiteKeyNorm = {};
     m_whiteKeySel = {};
     m_blackKeySel = {};
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         m_whiteVariants[i] = {};
         m_blackVariants[i] = {};

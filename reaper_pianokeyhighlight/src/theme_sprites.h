@@ -46,15 +46,15 @@ public:
     // Checks active REAPER theme file, reaper.ini ui_img fallback, & DPI; reloads only on change.
     bool EnsureLoaded(const char* themeFilePathUtf8, const char* resourcePathUtf8, int dpi);
 
-    // Rebuilds hue-shifted variants for playback/scrub/selection when user colors or native toggle change.
-    void EnsureColorVariants(bool useNativePlayback, COLORREF playCol, COLORREF scrubCol, COLORREF selCol);
+    // Rebuilds hue-shifted variants for playback/scrub/selection/flash when colors or native toggle change.
+    void EnsureColorVariants(bool useNativePlayback, COLORREF playCol, COLORREF scrubCol, COLORREF selCol, COLORREF flashCol);
 
     bool HasWhiteSprites() const noexcept { return m_whiteKeySel.Valid(); }
     bool HasBlackSprites() const noexcept { return m_blackKeySel.Valid(); }
     bool HasNormalWhiteSprite() const noexcept { return m_whiteKeyNorm.Valid(); }
 
     const NineSliceSprite& WhiteNormal() const noexcept { return m_whiteKeyNorm; }
-    // modeIdx: 0 = playback, 1 = scrub/paused, 2 = selection
+    // modeIdx: 0 = playback, 1 = scrub/paused, 2 = selection, 3 = click/preview flash
     const NineSliceSprite& WhiteSelected(int modeIdx) const noexcept { return m_whiteVariants[modeIdx]; }
     const NineSliceSprite& BlackSelected(int modeIdx) const noexcept { return m_blackVariants[modeIdx]; }
 
@@ -75,15 +75,16 @@ private:
     NineSliceSprite m_whiteKeySel;
     NineSliceSprite m_blackKeySel;
 
-    // 0 = playback, 1 = scrub, 2 = selection
-    NineSliceSprite m_whiteVariants[3];
-    NineSliceSprite m_blackVariants[3];
+    // 0 = playback, 1 = scrub, 2 = selection, 3 = click/preview flash
+    NineSliceSprite m_whiteVariants[4];
+    NineSliceSprite m_blackVariants[4];
 
     bool m_variantsReady = false;
     bool m_cachedNativePlay = true;
     COLORREF m_cachedPlayCol = 0xFFFFFFFFu;
     COLORREF m_cachedScrubCol = 0xFFFFFFFFu;
     COLORREF m_cachedSelCol = 0xFFFFFFFFu;
+    COLORREF m_cachedFlashCol = 0xFFFFFFFFu;
 };
 
 } // namespace rpk

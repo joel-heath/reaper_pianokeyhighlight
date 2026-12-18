@@ -30,10 +30,14 @@ public:
     OverlayRenderer(const OverlayRenderer&) = delete;
     OverlayRenderer& operator=(const OverlayRenderer&) = delete;
 
+    // Scans two 1px columns of the freshly painted piano pane to find any keys REAPER just filled
+    // with its flat solid `midi_noteon_flash` color (mouse click, glissando, or note-edit preview).
+    PitchMask DetectNativeFlashKeys(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, COLORREF flashCol);
+
     // Renders active key highlights onto `hdc`, strictly clipped to `updateRgn` (if non-null)
     // and the piano roll vertical bounds [rulerTopPx, pianoBottomPx].
     void Render(HDC hdc, HRGN updateRgn, const PianoGeometry& geom, const HighlightState& state,
-                const Settings& cfg, const ThemeSprites* themeSprites);
+                const PitchMask& flashMask, const Settings& cfg, const ThemeSprites* themeSprites);
 
     void Cleanup();
 

@@ -85,6 +85,7 @@ struct ReaperApi
     BOOL (*CoolSB_GetScrollInfo)(HWND hwnd, int nBar, LPSCROLLINFO lpsi) = nullptr;
     int (*GetToggleCommandStateEx)(int section_id, int command_id) = nullptr;
     const char* (*GetLastColorThemeFile)() = nullptr;
+    int (*GetThemeColor)(const char* ini_key, int flags) = nullptr;
     const char* (*GetResourcePath)() = nullptr;
     const char* (*GetExtState)(const char* section, const char* key) = nullptr;
     void (*SetExtState)(const char* section, const char* key, const char* val, bool persist) = nullptr;

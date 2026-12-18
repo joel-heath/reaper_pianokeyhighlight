@@ -24,6 +24,7 @@ struct Settings
     bool usePianoKeyShape = true;        // true = L/T piano key geometry, false = uniform horizontal rows
     bool useThemeSprites = true;         // true = render active theme's piano_*_key_sel.png sprites
     bool useNativePlaybackColor = true;  // true = untouched native theme sprite color for playback
+    bool replaceClickFlash = true;       // true = replace REAPER's flat midi_noteon_flash with 3D theme sprite
 
     // Colors stored as Win32 COLORREF (0x00BBGGRR)
     COLORREF playbackColor = RGB(56, 189, 248);   // Vibrant sky cyan-blue
