@@ -54,6 +54,7 @@ bool ReaperApi::Load(reaper_plugin_info_t* rec)
     LoadFunc(rec, GetToggleCommandStateEx, "GetToggleCommandStateEx");
     LoadFunc(rec, GetLastColorThemeFile, "GetLastColorThemeFile");
     LoadFunc(rec, GetThemeColor, "GetThemeColor");
+    LoadFunc(rec, GR_SelectColor, "GR_SelectColor");
     LoadFunc(rec, GetResourcePath, "GetResourcePath");
     LoadFunc(rec, GetExtState, "GetExtState");
     LoadFunc(rec, SetExtState, "SetExtState");

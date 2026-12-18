@@ -277,6 +277,19 @@ void SyncControlsFromSettings(HWND hwnd)
 
 bool PickColor(HWND owner, COLORREF& color)
 {
+    // Prefer REAPER's built-in modern color picker (HSV/RGB/Hex, Project Palette, dark mode)
+    if (g_api.GR_SelectColor)
+    {
+        int col = static_cast<int>(color & 0x00FFFFFFu);
+        if (g_api.GR_SelectColor(owner, &col) != 0)
+        {
+            color = static_cast<COLORREF>(col & 0x00FFFFFFu);
+            return true;
+        }
+        return false;
+    }
+
+    // Fallback to legacy Win32 picker if GR_SelectColor is unavailable
     CHOOSECOLORW cc{};
     cc.lStructSize = sizeof(cc);
     cc.hwndOwner = owner;
