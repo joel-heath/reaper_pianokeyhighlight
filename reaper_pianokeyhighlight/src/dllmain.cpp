@@ -806,7 +806,7 @@ void DumpDiagnosticsToConsole()
         std::snprintf(buf, sizeof(buf),
             "  [Editor #%d] hwnd=%p midiview=%p piano=%p visible=%d\n"
             "    valid=%d supported=%d namedNotes=%d dpi=%d client=%dx%d\n"
-            "    rulerTop=%d pianoBottom=%d blackKeyRightX=%d rowHeight=%.3f scrollY=%.2f\n"
+            "    rulerTop=%d pianoBottom=%d blackKeyRightX=%d bkOverhang=(%d,%d) rowHeight=%.3f scrollY=%.2f\n"
             "    SB_VERT: ok=%d unitsPerRow=%.2f nMin=%d nMax=%d nPage=%u nPos=%d\n"
             "    CFGEDITVIEW: ok=%d topPitch=%d pxPerPitch=%.2f vellaneSum=%d raw='%s'\n"
             "    paints=%llu transitionRepaints=%llu activeMask(play=%016llX:%016llX sel=%016llX:%016llX scrub=%016llX:%016llX)\n",
@@ -815,7 +815,7 @@ void DumpDiagnosticsToConsole()
             (ctx->pianoHwnd && IsWindowVisible(ctx->pianoHwnd)) ? 1 : 0,
             g.valid ? 1 : 0, g.supported ? 1 : 0, g.isNamedNotes ? 1 : 0,
             g.dpi, g.clientWidth, g.clientHeight,
-            g.rulerTopPx, g.pianoBottomPx, g.blackKeyRightX, g.rowHeightPx, g.scrollOffsetPx,
+            g.rulerTopPx, g.pianoBottomPx, g.blackKeyRightX, g.blackKeyTopOverhangPx, g.blackKeyBottomOverhangPx, g.rowHeightPx, g.scrollOffsetPx,
             g.scrollInfoOk ? 1 : 0, g.scrollUnitsPerRow,
             g.lastScrollInfo.nMin, g.lastScrollInfo.nMax, g.lastScrollInfo.nPage, g.lastScrollInfo.nPos,
             g.cfgEditViewOk ? 1 : 0, g.cfgTopPitch, g.cfgPixelsPerPitch, g.vellaneTotalPx,

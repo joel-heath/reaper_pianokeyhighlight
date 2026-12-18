@@ -32,6 +32,9 @@ struct PianoGeometry
     int rulerTopPx = 64;
     int pianoBottomPx = 0;
     int blackKeyRightX = 0;
+    int blackKeyTopOverhangPx = 0;
+    int blackKeyBottomOverhangPx = 0;
+    double lastScannedRowHeight = 0.0;
 
     double rowHeightPx = 16.0;
     double scrollOffsetPx = 0.0; // pixel distance from top of pitch 127 to rulerTopPx
